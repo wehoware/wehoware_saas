@@ -95,6 +95,8 @@ model WehowareClient {
   agentToolSettings  WehowareAgentToolSetting[]
   agentUserPreferences WehowareAgentUserPreference[]
   notifications         WehowareNotification[]
+  callClicks         WehowareCallClick[]
+  callEvents         WehowareCallEvent[]
 
   @@map("wehoware_clients")
 }
@@ -605,6 +607,7 @@ model WehowareIntegration {
   logs           WehowareIntegrationLog[]
   webhooks       WehowareIntegrationWebhook[]
   calendarEvents WehowareCalendarEvent[]
+  callEvents     WehowareCallEvent[]
   client         WehowareClient               @relation(fields: [clientId], references: [id], onDelete: Cascade)
   creator        WehowareProfile?             @relation("IntegrationCreator", fields: [createdBy], references: [id])
   provider       WehowareIntegrationProvider  @relation(fields: [providerId], references: [id])
@@ -2938,4 +2941,78 @@ model WehowareAgentUserPreference {
   @@index([userId])
   @@index([clientId])
   @@map("wehoware_agent_user_preferences")
+}
+
+/// A visitor tapping a tel: link on a client website — the "call intent"
+/// signal used to attribute real calls (wehoware_call_events) to channels.
+/// Attribution columns mirror the UTMs/click IDs the site captures on
+/// landing, so a click can be joined back to the ad campaign that sent it.
+model WehowareCallClick {
+  id           String    @id @default(uuid()) @db.VarChar(36)
+  clientId     String    @map("client_id") @db.VarChar(36)
+  clickedAt    DateTime  @map("clicked_at")
+  landingPage  String?   @map("landing_page") @db.VarChar(500)
+  href         String?   @db.VarChar(255)
+  referrer     String?   @db.VarChar(500)
+  gclid        String?   @db.VarChar(255)
+  gbraid       String?   @db.VarChar(255)
+  wbraid       String?   @db.VarChar(255)
+  utmSource    String?   @map("utm_source") @db.VarChar(255)
+  utmMedium    String?   @map("utm_medium") @db.VarChar(255)
+  utmCampaign  String?   @map("utm_campaign") @db.VarChar(255)
+  utmTerm      String?   @map("utm_term") @db.VarChar(255)
+  utmContent   String?   @map("utm_content") @db.VarChar(255)
+  sessionToken String?   @map("session_token") @db.VarChar(64)
+  ipHash       String?   @map("ip_hash") @db.VarChar(64)
+  userAgent    String?   @map("user_agent") @db.VarChar(500)
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  client     WehowareClient    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  callEvents WehowareCallEvent[]
+
+  @@index([clientId, clickedAt])
+  @@map("wehoware_call_clicks")
+}
+
+/// A real call as reported by the telephony provider (RingCentral call log).
+/// One row per provider call record, deduped on (client_id, external_id).
+/// Attribution fields are filled by the click→call correlation pass in
+/// src/lib/call-tracking/correlate.js; conversion fields by the future
+/// CRM/order stitch.
+model WehowareCallEvent {
+  id                    String   @id @default(uuid()) @db.VarChar(36)
+  clientId              String   @map("client_id") @db.VarChar(36)
+  integrationId         String?  @map("integration_id") @db.VarChar(36)
+  externalId            String?  @map("external_id") @db.VarChar(255)
+  sessionId             String?  @map("session_id") @db.VarChar(255)
+  direction             String?  @db.VarChar(20)
+  fromNumber            String?  @map("from_number") @db.VarChar(50)
+  toNumber              String?  @map("to_number") @db.VarChar(50)
+  callerName            String?  @map("caller_name") @db.VarChar(255)
+  startTime             DateTime @map("start_time")
+  durationSec           Int?     @map("duration_sec")
+  result                String?  @db.VarChar(50)
+  recordingUrl          String?  @map("recording_url") @db.VarChar(1000)
+  extension             String?  @db.VarChar(100)
+  qualified             Boolean  @default(false)
+  missedCall            Boolean  @default(false) @map("missed_call")
+  attributedSource      String?  @map("attributed_source") @db.VarChar(100)
+  attributionConfidence String?  @map("attribution_confidence") @db.VarChar(20)
+  matchedClickId        String?  @map("matched_click_id") @db.VarChar(36)
+  converted             Boolean  @default(false)
+  conversionNote        String?  @map("conversion_note") @db.VarChar(500)
+  revenueCents          Int?     @map("revenue_cents")
+  rawPayload            Json?    @map("raw_payload") @db.Json
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  client      WehowareClient        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  integration WehowareIntegration?  @relation(fields: [integrationId], references: [id])
+  matchedClick WehowareCallClick?   @relation(fields: [matchedClickId], references: [id])
+
+  @@unique([clientId, externalId], map: "wehoware_call_events_client_external_unique")
+  @@index([clientId, startTime])
+  @@index([integrationId])
+  @@index([matchedClickId])
+  @@map("wehoware_call_events")
 }

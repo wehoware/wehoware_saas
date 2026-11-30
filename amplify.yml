@@ -77,6 +77,11 @@ frontend:
           VLLM_API_KEY=${VLLM_API_KEY}
           VLLM_MODEL=${VLLM_MODEL}
           MEM0_BRIDGE_URL=${MEM0_BRIDGE_URL}
+          RINGCENTRAL_CLIENT_ID=${RINGCENTRAL_CLIENT_ID}
+          RINGCENTRAL_CLIENT_SECRET=${RINGCENTRAL_CLIENT_SECRET}
+          RINGCENTRAL_JWT=${RINGCENTRAL_JWT}
+          RINGCENTRAL_WEHOWARE_CLIENT_ID=${RINGCENTRAL_WEHOWARE_CLIENT_ID}
+          IP_HASH_SALT=${IP_HASH_SALT}
           ENVEOF
         # Copy .env.production into .next/ so it's included in the deploy artifact
         - cp .env.production .next/.env.production

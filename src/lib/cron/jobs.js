@@ -17,6 +17,7 @@ import {
 } from "@/lib/cron-jobs/social-media.js";
 import { runSeoAnalyserDispatcher } from "@/lib/seo-analyser/cron";
 import { runSeoCleanupDispatcher } from "@/lib/seo-analyser/cleanup";
+import { runRingCentralCallSync } from "@/lib/ringcentral";
 
 function startOfDayUTC(date = new Date()) {
   const d = new Date(date);
@@ -295,6 +296,7 @@ export const JOBS = {
   "recover-stuck-publishing": recoverStuckPublishing,
   "seo-analyser": runSeoAnalyserDispatcher,
   "seo-cleanup": runSeoCleanupDispatcher,
+  "ringcentral-call-sync": runRingCentralCallSync,
 };
 
 export function listJobs() {

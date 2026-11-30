@@ -23,6 +23,7 @@ import {
   recoverStuckPublishing,
   socialInboxSyncJob,
 } from "@/lib/cron-jobs/social-media";
+import { runRingCentralCallSync } from "@/lib/ringcentral";
 
 const CRON_SECRET = process.env.CRON_SECRET;
 
@@ -33,6 +34,7 @@ const JOB_HANDLERS = {
   collect_post_metrics: collectPostMetrics,
   recover_stuck_publishing: recoverStuckPublishing,
   social_inbox_sync: socialInboxSyncJob,
+  ringcentral_call_sync: runRingCentralCallSync,
 };
 
 export async function POST(request) {

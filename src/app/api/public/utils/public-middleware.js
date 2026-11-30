@@ -24,7 +24,7 @@ const rateStore = new Map();
 const RATE_WINDOW_MS = 60_000; // 1 minute
 const RATE_MAX_REQUESTS = 60;  // per window per client
 
-function checkRateLimit(key) {
+export function checkRateLimit(key) {
   const now = Date.now();
   const windowStart = now - RATE_WINDOW_MS;
 

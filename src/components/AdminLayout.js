@@ -45,6 +45,7 @@ import {
   Package,
   Archive,
   Bell,
+  PhoneCall,
 } from "lucide-react";
 
 // Sidebar configuration. Each entry is either a flat link or a group with children.
@@ -84,6 +85,14 @@ const sidebarSections = [
     href: "/admin/users",
     icon: <Users className="h-5 w-5" />,
     roles: ["admin", "client"],
+    clientRoles: ["client", "manager"],
+  },
+  {
+    type: "link",
+    title: "Calls",
+    href: "/admin/calls",
+    icon: <PhoneCall className="h-5 w-5" />,
+    roles: ["admin", "employee", "client"],
     clientRoles: ["client", "manager"],
   },
   {

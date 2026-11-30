@@ -48,16 +48,6 @@ const Footer = () => {
                 </Link>
               </li>
               <li>
-                <Link href="/services" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
-                  Services
-                </Link>
-              </li>
-              <li>
-                <Link href="/blog" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
-                  Blog
-                </Link>
-              </li>
-              <li>
                 <Link href="/about" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
                   About Us
                 </Link>
@@ -75,27 +65,27 @@ const Footer = () => {
             <h3 className="text-lg font-semibold mb-4 text-[#00d4ff]">Our Services</h3>
             <ul className="space-y-2">
               <li>
-                <Link href="/services" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
+                <Link href="/contact" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
                   Web Development
                 </Link>
               </li>
               <li>
-                <Link href="/services" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
+                <Link href="/contact" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
                   Mobile Apps
                 </Link>
               </li>
               <li>
-                <Link href="/services" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
+                <Link href="/contact" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
                   Cloud & DevOps
                 </Link>
               </li>
               <li>
-                <Link href="/services" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
+                <Link href="/contact" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
                   UI/UX Design
                 </Link>
               </li>
               <li>
-                <Link href="/services" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
+                <Link href="/contact" className="text-gray-400 hover:text-[#00d4ff] transition-colors">
                   SEO & Marketing
                 </Link>
               </li>
@@ -138,12 +128,7 @@ const Footer = () => {
               <Link href="/privacy-policy" className="text-sm text-gray-500 hover:text-[#00d4ff] transition-colors">
                 Privacy Policy
               </Link>
-              <Link href="/terms-of-service" className="text-sm text-gray-500 hover:text-[#00d4ff] transition-colors">
-                Terms of Service
-              </Link>
-              <Link href="/disclaimer" className="text-sm text-gray-500 hover:text-[#00d4ff] transition-colors">
-                Disclaimer
-              </Link>
+
             </div>
           </div>
         </div>

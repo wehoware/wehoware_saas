@@ -14,7 +14,8 @@ import { prisma } from "@/lib/prisma";
 const MAX_LIMIT = 500;
 
 export const GET = withAuth(async (request) => {
-  const clientId = request.user.activeClientId || request.user.clientId;
+  try {
+    const clientId = request.user.activeClientId || request.user.clientId;
   if (!clientId) {
     return NextResponse.json({ error: "No active client" }, { status: 400 });
   }
@@ -65,4 +66,11 @@ export const GET = withAuth(async (request) => {
     },
     calls,
   });
+  } catch (err) {
+    console.error("[GET /api/v1/calls] error:", err);
+    return NextResponse.json(
+      { error: `Failed to load calls: ${String(err?.message || err).slice(0, 300)}` },
+      { status: 500 }
+    );
+  }
 });

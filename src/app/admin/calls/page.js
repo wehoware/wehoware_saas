@@ -76,6 +76,7 @@ export default function CallsPage() {
   const [days, setDays] = useState(30);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
 
   const fetchCalls = useCallback(async () => {
     if (!activeClient) return;
@@ -99,6 +100,28 @@ export default function CallsPage() {
   useEffect(() => {
     if (!authLoading && activeClient) fetchCalls();
   }, [authLoading, activeClient, fetchCalls]);
+
+  const runSync = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const res = await fetch("/api/v1/calls/sync", { method: "POST" });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Sync failed (${res.status})`);
+      const r = json.results?.[0];
+      if (json.sources === 0) {
+        toast.error("No RingCentral source configured for this client — check env vars / integration");
+      } else if (r?.ok === false) {
+        toast.error(r.error || "Sync failed");
+      } else {
+        toast.success(`Sync done: ${r?.upserted ?? 0} calls imported, ${r?.correlated?.attributed ?? 0} attributed`);
+      }
+      fetchCalls();
+    } catch (err) {
+      toast.error(err.message || "Sync failed");
+    } finally {
+      setSyncing(false);
+    }
+  }, [fetchCalls]);
 
   const calls = data?.calls || [];
   const summary = data?.summary || {};
@@ -142,6 +165,10 @@ export default function CallsPage() {
         ))}
         <Button size="sm" variant="ghost" onClick={fetchCalls} disabled={loading}>
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+        </Button>
+        <Button size="sm" variant="outline" onClick={runSync} disabled={syncing}>
+          {syncing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <PhoneCall className="h-4 w-4 mr-2" />}
+          {syncing ? "Syncing…" : "Sync now"}
         </Button>
       </div>
 

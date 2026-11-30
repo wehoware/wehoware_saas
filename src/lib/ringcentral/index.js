@@ -200,9 +200,11 @@ async function readConfig(integrationId) {
   return row?.config && typeof row.config === "object" ? row.config : {};
 }
 
-/** Cron entrypoint — syncs every configured RingCentral source. */
-export async function runRingCentralCallSync() {
-  const sources = await getSources();
+/** Cron entrypoint — syncs every configured RingCentral source.
+ *  Pass { clientId } to limit to a single client (manual admin trigger). */
+export async function runRingCentralCallSync({ clientId } = {}) {
+  let sources = await getSources();
+  if (clientId) sources = sources.filter((s) => s.clientId === clientId);
   const output = { sources: sources.length, results: [] };
   for (const source of sources) {
     try {

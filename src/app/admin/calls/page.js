@@ -5,6 +5,14 @@ import { useAuth } from "@/contexts/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -22,6 +30,10 @@ import {
   DollarSign,
   RefreshCw,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  X,
 } from "lucide-react";
 import {
   BarChart,
@@ -39,6 +51,7 @@ const RANGE_PRESETS = [
   { label: "7 days", days: 7 },
   { label: "30 days", days: 30 },
   { label: "90 days", days: 90 },
+  { label: "1 year", days: 365 },
 ];
 
 const SOURCE_LABELS = {
@@ -52,6 +65,17 @@ const SOURCE_LABELS = {
   no_web_signal: "Offline / GBP",
   unprocessed: "Pending",
 };
+
+const SOURCE_OPTIONS = [
+  ["google_ads", "Google Ads"],
+  ["meta_ads", "Meta Ads"],
+  ["google_organic", "Google Organic"],
+  ["direct", "Direct"],
+  ["referral", "Referral"],
+  ["no_web_signal", "Offline / GBP"],
+  ["utm", "UTM tagged"],
+  ["pending", "Pending (unattributed)"],
+];
 
 function sourceLabel(source) {
   if (!source) return "Pending";
@@ -74,20 +98,53 @@ function fmtMoney(cents) {
 export default function CallsPage() {
   const { activeClient, isLoading: authLoading } = useAuth();
   const [days, setDays] = useState(30);
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const [direction, setDirection] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [flag, setFlag] = useState("all");
+  const [source, setSource] = useState("all");
+  const [qInput, setQInput] = useState("");
+  const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+
+  const customRange = Boolean(customFrom && customTo);
+
+  // Debounce the search box before it hits the API.
+  useEffect(() => {
+    const t = setTimeout(() => { setQ(qInput.trim()); setPage(1); }, 400);
+    return () => clearTimeout(t);
+  }, [qInput]);
 
   const fetchCalls = useCallback(async () => {
     if (!activeClient) return;
     setLoading(true);
     try {
-      const to = new Date();
-      const from = new Date();
-      from.setDate(from.getDate() - days);
-      const res = await fetch(
-        `/api/v1/calls?from=${from.toISOString()}&to=${to.toISOString()}&limit=500`
-      );
+      let from, to;
+      if (customRange) {
+        from = new Date(`${customFrom}T00:00:00`);
+        to = new Date(`${customTo}T23:59:59.999`);
+      } else {
+        to = new Date();
+        from = new Date();
+        from.setDate(from.getDate() - days);
+      }
+      const params = new URLSearchParams({
+        from: from.toISOString(),
+        to: to.toISOString(),
+        limit: String(pageSize),
+        page: String(page),
+      });
+      if (direction !== "all") params.set("direction", direction);
+      if (status !== "all") params.set("status", status);
+      if (flag !== "all") params.set("flag", flag);
+      if (source !== "all") params.set("source", source);
+      if (q) params.set("q", q);
+      const res = await fetch(`/api/v1/calls?${params}`);
       if (!res.ok) throw new Error(`Failed to load calls (${res.status})`);
       setData(await res.json());
     } catch (err) {
@@ -95,7 +152,7 @@ export default function CallsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeClient, days]);
+  }, [activeClient, days, customRange, customFrom, customTo, direction, status, flag, source, q, page, pageSize]);
 
   useEffect(() => {
     if (!authLoading && activeClient) fetchCalls();
@@ -125,6 +182,15 @@ export default function CallsPage() {
 
   const calls = data?.calls || [];
   const summary = data?.summary || {};
+  const total = data?.total || 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  const hasFilters = direction !== "all" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
+  const clearFilters = () => {
+    setDirection("all"); setStatus("all"); setFlag("all"); setSource("all");
+    setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
+  };
+  const onFilter = (setter) => (v) => { setter(v); setPage(1); };
 
   const dailySeries = useMemo(() => {
     const buckets = {};
@@ -139,7 +205,7 @@ export default function CallsPage() {
 
   const sourceSeries = useMemo(() => {
     return Object.entries(summary.bySource || {})
-      .map(([source, count]) => ({ name: sourceLabel(source), count }))
+      .map(([s, count]) => ({ name: sourceLabel(s), count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 8);
   }, [summary]);
@@ -152,17 +218,32 @@ export default function CallsPage() {
       />
 
       {/* Range selector */}
-      <div className="flex items-center gap-2 mb-6">
+      <div className="flex flex-wrap items-center gap-2 mb-3">
         {RANGE_PRESETS.map((p) => (
           <Button
             key={p.days}
             size="sm"
-            variant={days === p.days ? "default" : "outline"}
-            onClick={() => setDays(p.days)}
+            variant={!customRange && days === p.days ? "default" : "outline"}
+            onClick={() => { setDays(p.days); setCustomFrom(""); setCustomTo(""); setPage(1); }}
           >
             {p.label}
           </Button>
         ))}
+        <div className="flex items-center gap-1.5 ml-1">
+          <Input
+            type="date"
+            value={customFrom}
+            onChange={(e) => { setCustomFrom(e.target.value); setPage(1); }}
+            className="h-8 w-[140px] text-xs"
+          />
+          <span className="text-xs text-muted-foreground">to</span>
+          <Input
+            type="date"
+            value={customTo}
+            onChange={(e) => { setCustomTo(e.target.value); setPage(1); }}
+            className="h-8 w-[140px] text-xs"
+          />
+        </div>
         <Button size="sm" variant="ghost" onClick={fetchCalls} disabled={loading}>
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
         </Button>
@@ -170,6 +251,63 @@ export default function CallsPage() {
           {syncing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <PhoneCall className="h-4 w-4 mr-2" />}
           {syncing ? "Syncing…" : "Sync now"}
         </Button>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-2 mb-6">
+        <Select value={direction} onValueChange={onFilter(setDirection)}>
+          <SelectTrigger className="h-8 w-[130px] text-xs">
+            <SelectValue placeholder="Direction" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All directions</SelectItem>
+            <SelectItem value="Inbound">Inbound</SelectItem>
+            <SelectItem value="Outbound">Outbound</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={status} onValueChange={onFilter(setStatus)}>
+          <SelectTrigger className="h-8 w-[130px] text-xs">
+            <SelectValue placeholder="Result" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All results</SelectItem>
+            <SelectItem value="answered">Answered</SelectItem>
+            <SelectItem value="missed">Missed</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={source} onValueChange={onFilter(setSource)}>
+          <SelectTrigger className="h-8 w-[160px] text-xs">
+            <SelectValue placeholder="Source" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All sources</SelectItem>
+            {SOURCE_OPTIONS.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={flag} onValueChange={onFilter(setFlag)}>
+          <SelectTrigger className="h-8 w-[130px] text-xs">
+            <SelectValue placeholder="Stage" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All stages</SelectItem>
+            <SelectItem value="qualified">Qualified</SelectItem>
+            <SelectItem value="converted">Converted</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="relative">
+          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <Input
+            value={qInput}
+            onChange={(e) => setQInput(e.target.value)}
+            placeholder="Search number or name"
+            className="h-8 w-[190px] pl-7 text-xs"
+          />
+        </div>
+        {hasFilters && (
+          <Button size="sm" variant="ghost" onClick={clearFilters} className="h-8 text-xs">
+            <X className="h-3.5 w-3.5 mr-1" /> Clear
+          </Button>
+        )}
       </div>
 
       {/* Summary cards */}
@@ -249,8 +387,18 @@ export default function CallsPage() {
 
       {/* Call log */}
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="text-sm font-medium">Call log</CardTitle>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(Number(v)); setPage(1); }}>
+              <SelectTrigger className="h-7 w-[80px] text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {[25, 50, 100, 200].map((n) => <SelectItem key={n} value={String(n)}>{n} / page</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
         </CardHeader>
         <CardContent>
           {loading && !data ? (
@@ -259,64 +407,84 @@ export default function CallsPage() {
             </div>
           ) : calls.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">
-              No calls recorded yet — the RingCentral sync hasn&apos;t run or produced calls in this range.
+              No calls match — adjust the filters or run a sync.
             </div>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Time</TableHead>
-                  <TableHead>Caller</TableHead>
-                  <TableHead>Duration</TableHead>
-                  <TableHead>Result</TableHead>
-                  <TableHead>Source</TableHead>
-                  <TableHead>Confidence</TableHead>
-                  <TableHead>Campaign</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {calls.map((c) => (
-                  <TableRow key={c.id}>
-                    <TableCell className="whitespace-nowrap text-sm">
-                      {new Date(c.startTime).toLocaleString(undefined, {
-                        month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                      })}
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      <div>{c.callerName || c.fromNumber || "Unknown"}</div>
-                      {c.callerName && c.fromNumber && (
-                        <div className="text-xs text-muted-foreground">{c.fromNumber}</div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-sm">{fmtDuration(c.durationSec)}</TableCell>
-                    <TableCell>
-                      <Badge variant={c.missedCall ? "destructive" : "secondary"}>
-                        {c.result || "—"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="outline">{sourceLabel(c.attributedSource)}</Badge>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {c.attributionConfidence || "—"}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
-                      {c.matchedClick?.utmCampaign || "—"}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      {c.converted ? (
-                        <Badge>Converted</Badge>
-                      ) : c.qualified ? (
-                        <span className="text-muted-foreground">Qualified</span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Time</TableHead>
+                    <TableHead>Dir</TableHead>
+                    <TableHead>Caller</TableHead>
+                    <TableHead>Duration</TableHead>
+                    <TableHead>Result</TableHead>
+                    <TableHead>Source</TableHead>
+                    <TableHead>Confidence</TableHead>
+                    <TableHead>Campaign</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {calls.map((c) => (
+                    <TableRow key={c.id}>
+                      <TableCell className="whitespace-nowrap text-sm">
+                        {new Date(c.startTime).toLocaleString(undefined, {
+                          month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+                        })}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {c.direction === "Outbound" ? "Out" : c.direction === "Inbound" ? "In" : "—"}
+                      </TableCell>
+                      <TableCell className="text-sm">
+                        <div>{c.callerName || c.fromNumber || "Unknown"}</div>
+                        {c.callerName && c.fromNumber && (
+                          <div className="text-xs text-muted-foreground">{c.fromNumber}</div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-sm">{fmtDuration(c.durationSec)}</TableCell>
+                      <TableCell>
+                        <Badge variant={c.missedCall ? "destructive" : "secondary"}>
+                          {c.result || "—"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline">{sourceLabel(c.attributedSource)}</Badge>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {c.attributionConfidence || "—"}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
+                        {c.matchedClick?.utmCampaign || "—"}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {c.converted ? (
+                          <Badge>Converted</Badge>
+                        ) : c.qualified ? (
+                          <span className="text-muted-foreground">Qualified</span>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <div className="flex items-center justify-between pt-4">
+                <div className="text-xs text-muted-foreground">
+                  Showing {calls.length ? (page - 1) * pageSize + 1 : 0}–{(page - 1) * pageSize + calls.length} of {total}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <span className="text-xs text-muted-foreground">Page {page} / {totalPages}</span>
+                  <Button size="sm" variant="outline" disabled={page >= totalPages || loading} onClick={() => setPage(page + 1)}>
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

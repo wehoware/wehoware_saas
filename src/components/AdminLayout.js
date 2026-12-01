@@ -93,7 +93,7 @@ const sidebarSections = [
     href: "/admin/calls",
     icon: <PhoneCall className="h-5 w-5" />,
     roles: ["admin", "employee", "client"],
-    clientRoles: ["client", "manager"],
+    clientRoles: ["client", "manager", "editor", "viewer"],
   },
   {
     type: "group",

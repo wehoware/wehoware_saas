@@ -263,7 +263,7 @@ export const PUT = withAuth(
       // Include publishedAt so we can conditionally stamp it on first publish
       const existing = await prisma.wehowareBlog.findFirst({
         where: { id, clientId },
-        select: { id: true, title: true, slug: true, publishedAt: true },
+        select: { id: true, title: true, slug: true, publishedAt: true, canonicalUrl: true },
       });
       if (!existing) {
         return NextResponse.json({ error: "Blog not found" }, { status: 404 });
@@ -279,12 +279,18 @@ export const PUT = withAuth(
       const updateData = buildUpdateData(body, slug, user.id, existing);
 
       // Auto-generate canonical URL from domain + slug if not explicitly provided
+      // or if it still holds the auto-generated path for the previous slug
       const { canonical_url: canonicalUrlInput } = body ?? {};
-      if (canonicalUrlInput === undefined || canonicalUrlInput === null || canonicalUrlInput === "") {
-        const domain = client?.domain;
-        if (domain) {
-          updateData.canonicalUrl = `https://${domain}/blog/${slug}`;
-        }
+      const domain = client?.domain;
+      let canonicalIsAuto =
+        canonicalUrlInput === undefined || canonicalUrlInput === null || canonicalUrlInput === "";
+      if (!canonicalIsAuto) {
+        try {
+          canonicalIsAuto = new URL(canonicalUrlInput).pathname === `/blog/${existing.slug}`;
+        } catch {}
+      }
+      if (canonicalIsAuto && domain) {
+        updateData.canonicalUrl = `https://${domain}/blog/${slug}`;
       }
 
       const blog = await prisma.wehowareBlog.update({

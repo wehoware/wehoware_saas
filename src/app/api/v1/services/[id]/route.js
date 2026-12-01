@@ -190,7 +190,7 @@ export const PUT = withAuth(
       // Fetch existing for ownership + slug diffing
       const existing = await prisma.wehowareService.findUnique({
         where: { id: serviceId },
-        select: { id: true, clientId: true, title: true, slug: true },
+        select: { id: true, clientId: true, title: true, slug: true, canonicalUrl: true },
       });
       // Fetch client domain for canonical URL auto-generation
       const client = await prisma.wehowareClient.findUnique({
@@ -312,11 +312,17 @@ export const PUT = withAuth(
       }
 
       // Auto-generate canonical URL from domain + slug if not explicitly provided
-      if (canonicalUrl === undefined || canonicalUrl === null || canonicalUrl === "") {
-        const domain = client?.domain;
-        if (domain) {
-          updateData.canonicalUrl = `https://${domain}/services/${resolvedSlug}`;
-        }
+      // or if it still holds the auto-generated path for the previous slug
+      const domain = client?.domain;
+      let canonicalIsAuto =
+        canonicalUrl === undefined || canonicalUrl === null || canonicalUrl === "";
+      if (!canonicalIsAuto) {
+        try {
+          canonicalIsAuto = new URL(canonicalUrl).pathname === `/services/${existing.slug}`;
+        } catch {}
+      }
+      if (canonicalIsAuto && domain) {
+        updateData.canonicalUrl = `https://${domain}/services/${resolvedSlug}`;
       }
 
       // Recompute SEO score whenever SEO-related fields change

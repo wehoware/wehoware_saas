@@ -13,6 +13,8 @@
  * For single-tenant testing an env fallback is also supported:
  *   RINGCENTRAL_CLIENT_ID / RINGCENTRAL_CLIENT_SECRET / RINGCENTRAL_JWT
  *   RINGCENTRAL_WEHOWARE_CLIENT_ID  (the wehoware_clients.id to attribute to)
+ *   RINGCENTRAL_CALL_LOG_SCOPE      ("extension" [default] or "company" —
+ *                                    company needs the ReadCompanyCallLog permission)
  *
  * Call records are upserted into wehoware_call_events keyed on
  * (clientId, externalId) so re-syncs stay idempotent.
@@ -54,7 +56,7 @@ async function getAccessToken({ clientId, clientSecret, jwt }) {
   return data.access_token;
 }
 
-async function fetchCallLogPage(token, { dateFrom, dateTo, page = 1 }) {
+async function fetchCallLogPage(token, { dateFrom, dateTo, page = 1, scope = "extension" }) {
   const params = new URLSearchParams({
     view: "Detailed",
     withRecording: "true",
@@ -63,7 +65,9 @@ async function fetchCallLogPage(token, { dateFrom, dateTo, page = 1 }) {
     dateFrom: dateFrom.toISOString(),
     dateTo: dateTo.toISOString(),
   });
-  const res = await fetch(`${RC_API_BASE}/restapi/v1.0/account/~/call-log?${params}`, {
+  // Extension-level log only needs ReadCallLog; company-level needs ReadCompanyCallLog.
+  const path = scope === "company" ? "account/~/call-log" : "account/~/extension/~/call-log";
+  const res = await fetch(`${RC_API_BASE}/restapi/v1.0/${path}?${params}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   const data = await res.json().catch(() => null);
@@ -81,7 +85,7 @@ async function fetchCallLog(token, range) {
   let page = 1;
   // Call-log paging caps at perPage=1000; loop until navigation ends.
   while (true) {
-    const { records, hasNextPage } = await fetchCallLogPage(token, { ...range, page });
+    const { records, hasNextPage } = await fetchCallLogPage(token, { ...range, page, scope: range.scope });
     all.push(...records);
     if (!hasNextPage || records.length === 0) break;
     page += 1;
@@ -133,6 +137,7 @@ async function getSources() {
       id: int.id,
       clientId: int.clientId,
       creds: { clientId: int.apiKey, clientSecret: int.apiSecret, jwt: int.accessToken },
+      callLogScope: int.config?.callLogScope || "extension",
       lastSyncTo: int.config?.lastSyncTo ? new Date(int.config.lastSyncTo) : null,
     });
   }
@@ -147,6 +152,7 @@ async function getSources() {
         clientSecret: process.env.RINGCENTRAL_CLIENT_SECRET,
         jwt: process.env.RINGCENTRAL_JWT,
       },
+      callLogScope: process.env.RINGCENTRAL_CALL_LOG_SCOPE || "extension",
       lastSyncTo: null,
     });
   }
@@ -161,7 +167,7 @@ async function syncSource(source) {
     ? new Date(source.lastSyncTo.getTime() - OVERLAP_MS)
     : new Date(dateTo.getTime() - DEFAULT_LOOKBACK_MS);
 
-  const records = await fetchCallLog(token, { dateFrom, dateTo });
+  const records = await fetchCallLog(token, { dateFrom, dateTo, scope: source.callLogScope });
 
   let upserted = 0;
   for (const rec of records) {
@@ -209,12 +215,13 @@ export async function runRingCentralCallSync({ clientId } = {}) {
   for (const source of sources) {
     try {
       const res = await syncSource(source);
-      output.results.push({ clientId: source.clientId, kind: source.kind, ok: true, ...res });
+      output.results.push({ clientId: source.clientId, kind: source.kind, scope: source.callLogScope, ok: true, ...res });
     } catch (err) {
       console.error(`[ringcentral] sync failed for client ${source.clientId}:`, err.message);
       output.results.push({
         clientId: source.clientId,
         kind: source.kind,
+        scope: source.callLogScope,
         ok: false,
         error: String(err?.message || err).slice(0, 500),
       });

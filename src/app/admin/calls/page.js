@@ -55,6 +55,7 @@ import AdminPageHeader from "@/components/AdminPageHeader";
 import { toast } from "react-hot-toast";
 
 const RANGE_PRESETS = [
+  { label: "Today", days: 0 },
   { label: "7 days", days: 7 },
   { label: "30 days", days: 30 },
   { label: "90 days", days: 90 },
@@ -128,7 +129,7 @@ function fmtCallbackDelta(submittedAt, callbackAt) {
 // Expanded journey panel — adapts to lead kind.
 // Call:  web click -> call -> ShopMonkey order
 // Form:  ad/visit context -> form submission -> ShopMonkey order
-function JourneyStages({ lead }) {
+function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
   const isCall = lead.kind === "call";
   const stage = "flex-1 min-w-[200px] rounded-md border bg-background p-3";
   const label = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-1.5";
@@ -209,21 +210,47 @@ function JourneyStages({ lead }) {
   );
 
   return (
-    <div className="flex flex-col md:flex-row items-stretch gap-3 py-1">
-      <div className={stage}>
-        <div className={label}>1 · {isCall ? "Website click" : "Ad / visit"}</div>
-        {stage1}
+    <div className="py-1">
+      <div className="flex flex-col md:flex-row items-stretch gap-3">
+        <div className={stage}>
+          <div className={label}>1 · {isCall ? "Website click" : "Ad / visit"}</div>
+          {stage1}
+        </div>
+        <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
+        <div className={stage}>
+          <div className={label}>2 · {isCall ? "Call" : "Form submission"}</div>
+          {stage2}
+        </div>
+        <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
+        <div className={stage}>
+          <div className={label}>3 · ShopMonkey order</div>
+          {stage3}
+        </div>
       </div>
-      <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
-      <div className={stage}>
-        <div className={label}>2 · {isCall ? "Call" : "Form submission"}</div>
-        {stage2}
-      </div>
-      <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
-      <div className={stage}>
-        <div className={label}>3 · ShopMonkey order</div>
-        {stage3}
-      </div>
+      {onToggleQualified && (
+        <div className="flex items-center gap-3 pt-2 text-xs">
+          <span className="text-muted-foreground">
+            Qualified: <span className="text-foreground font-medium">{lead.qualified ? "yes" : "no"}</span>
+            {lead.qualifiedManual ? " (manual — syncs won't change it)" : " (auto: matches ShopMonkey customer)"}
+          </span>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onToggleQualified(lead); }}
+            className="underline text-muted-foreground hover:text-foreground"
+          >
+            {lead.qualified ? "Unmark" : "Mark qualified"}
+          </button>
+          {lead.qualifiedManual && onResetQualified && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onResetQualified(lead); }}
+              className="underline text-muted-foreground hover:text-foreground"
+            >
+              Reset to auto
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -234,7 +261,7 @@ export default function LeadsPage() {
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [type, setType] = useState("all");
-  const [direction, setDirection] = useState("all");
+  const [direction, setDirection] = useState("Inbound");
   const [status, setStatus] = useState("all");
   const [flag, setFlag] = useState("all");
   const [source, setSource] = useState("all");
@@ -266,7 +293,8 @@ export default function LeadsPage() {
       } else {
         to = new Date();
         from = new Date();
-        from.setDate(from.getDate() - days);
+        if (days === 0) from.setHours(0, 0, 0, 0);
+        else from.setDate(from.getDate() - days);
       }
       const params = new URLSearchParams({
         from: from.toISOString(),
@@ -354,14 +382,33 @@ export default function LeadsPage() {
     }
   }, [fetchLeads]);
 
+  // Manual qualified override — PATCHes the row then refreshes the feed.
+  const patchQualified = useCallback(async (lead, payload) => {
+    try {
+      const res = await fetch("/api/v1/leads/qualify", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: lead.kind, id: lead.id, ...payload }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Failed (${res.status})`);
+      toast.success(payload.auto ? "Reset to automatic qualification" : payload.qualified ? "Marked qualified (manual)" : "Qualified removed (manual)");
+      fetchLeads();
+    } catch (err) {
+      toast.error(err.message || "Failed to update");
+    }
+  }, [fetchLeads]);
+  const toggleQualified = useCallback((lead) => patchQualified(lead, { qualified: !lead.qualified }), [patchQualified]);
+  const resetQualified = useCallback((lead) => patchQualified(lead, { auto: true }), [patchQualified]);
+
   const leads = data?.leads || [];
   const summary = data?.summary || {};
   const total = data?.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const hasFilters = type !== "all" || direction !== "all" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
+  const hasFilters = type !== "all" || direction !== "Inbound" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
   const clearFilters = () => {
-    setType("all"); setDirection("all"); setStatus("all"); setFlag("all"); setSource("all");
+    setType("all"); setDirection("Inbound"); setStatus("all"); setFlag("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
   const onFilter = (setter) => (v) => { setter(v); setPage(1); };
@@ -656,12 +703,19 @@ export default function LeadsPage() {
                         </TableCell>
                         <TableCell className="text-sm">
                           {l.kind === "call" ? (
-                            <>
-                              <div>{l.callerName || l.fromNumber || "Unknown"}</div>
-                              {l.callerName && l.fromNumber && (
-                                <div className="text-xs text-muted-foreground">{l.fromNumber}</div>
-                              )}
-                            </>
+                            l.direction === "Outbound" ? (
+                              <>
+                                <div>{l.toNumber || "Unknown"}</div>
+                                <div className="text-xs text-muted-foreground">outbound from shop</div>
+                              </>
+                            ) : (
+                              <>
+                                <div>{l.callerName || l.fromNumber || "Unknown"}</div>
+                                {l.callerName && l.fromNumber && (
+                                  <div className="text-xs text-muted-foreground">{l.fromNumber}</div>
+                                )}
+                              </>
+                            )
                           ) : (
                             <>
                               <div>{l.name || "—"}</div>
@@ -683,7 +737,11 @@ export default function LeadsPage() {
                           )}
                         </TableCell>
                         <TableCell>
-                          <Badge variant="outline">{sourceLabel(l.attributedSource)}</Badge>
+                          {l.kind === "call" && l.direction === "Outbound" ? (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          ) : (
+                            <Badge variant="outline">{sourceLabel(l.attributedSource)}</Badge>
+                          )}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground max-w-[140px] truncate">
                           {(l.kind === "call" ? l.matchedClick?.utmCampaign : l.utmCampaign) || "—"}
@@ -696,8 +754,10 @@ export default function LeadsPage() {
                             <Badge>Converted</Badge>
                           ) : l.kind === "call" && l.missedCall ? (
                             <Badge variant="destructive">Missed</Badge>
-                          ) : l.kind === "call" && l.qualified ? (
-                            <span className="text-muted-foreground">Qualified</span>
+                          ) : l.qualified ? (
+                            <span className="text-muted-foreground">
+                              Qualified{l.qualifiedManual ? " ✱" : ""}
+                            </span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
@@ -706,7 +766,7 @@ export default function LeadsPage() {
                       {expandedId === l.id && (
                         <TableRow>
                           <TableCell colSpan={9} className="bg-muted/30">
-                            <JourneyStages lead={l} />
+                            <JourneyStages lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} />
                           </TableCell>
                         </TableRow>
                       )}

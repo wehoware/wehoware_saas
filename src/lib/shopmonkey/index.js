@@ -1,37 +1,32 @@
 /**
  * shopmonkey/index.js
  *
- * ShopMonkey order stitch for call tracking.
+ * ShopMonkey stitch: links call events + lead events to ShopMonkey
+ * customers and orders.
  *
- * After calls are imported and click-correlated, this pass links each
- * inbound call to the ShopMonkey customer + order it produced:
+ * VERIFIED API FACTS (probed live, Dec 2026):
+ * - There is NO phone-search anywhere in the v3 API — /customer?phone=,
+ *   ?search=, ?query=, POST /customer/search all return unfiltered pages.
+ *   The only reliable way to match by phone is scanning the customer list.
+ * - Pagination is `skip`-based (`offset`/`page`/`cursor` are silently
+ *   ignored — they return page 1 again). `limit` caps at 100.
+ * - List responses are { data, meta: { hasMore, total } }; smGet unwraps .data.
+ * - Customers carry phoneNumbers[] with E.164 `number` and emails[] with `email`.
  *
- *   caller phone (from_number) -> GET /customer?phone=<last10>
- *                             -> GET /order?customerId=<id>
- *   -> last-touch: an order credits the most recent call placed before
- *      order.createdDate. Call gets converted=true, revenueCents from
- *      order.totalCostCents, and the SM ids for traceability.
+ * QUALIFIED SEMANTICS (per client requirement): a call/lead is "qualified"
+ * iff its phone/email matches a ShopMonkey customer — i.e. the lead actually
+ * entered the shop's system. Call duration plays no part. Rows flagged
+ * qualifiedManual are never auto-changed.
  *
- * Credential sources mirror the RingCentral lib:
- *   - WehowareIntegration rows whose provider/name mentions "shopmonkey"
- *     (apiKey = SM API key; config.locationId optional)
- *   - env fallback for single-tenant:
- *       SHOPMONKEY_API_KEY, SHOPMONKEY_WEHOWARE_CLIENT_ID
- *       (optional: SHOPMONKEY_API_BASE, SHOPMONKEY_LOCATION_ID)
+ * CONVERTED SEMANTICS: an SM order created AFTER the interaction credits it
+ * (last-touch: the latest call/lead before the order). Revenue honesty comes
+ * from orderPaidAt: collected = fully paid, else pipeline.
  */
 import { prisma } from "@/lib/prisma";
 
 const SM_API_BASE = process.env.SHOPMONKEY_API_BASE || "https://api.shopmonkey.cloud/v3";
-const MAX_CALL_AGE_MS = 120 * 24 * 60 * 60 * 1000; // don't credit orders >120d after the call
-
-// Normalize any display format to the last 10 digits — "+1 (437) 836-4848",
-// "437-836-4848", "14378364848" all become "4378364848".
-function last10(phone) {
-  if (!phone) return null;
-  const digits = String(phone).replace(/\D/g, "");
-  if (digits.length < 7) return null;
-  return digits.slice(-10);
-}
+const MAX_CALL_AGE_MS = 30 * 24 * 60 * 60 * 1000; // orders >30d after the interaction don't credit it
+const INDEX_TTL_MS = 5 * 60 * 1000;
 
 function headers(apiKey) {
   return { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
@@ -56,27 +51,64 @@ async function smPost(apiKey, path, body) {
   if (!res.ok) {
     throw new Error(`ShopMonkey POST ${path} failed (${res.status}): ${JSON.stringify(data).slice(0, 200)}`);
   }
-  return data?.data;
+  return data?.data ?? data;
 }
 
-// Customer lookup by phone. ?phone= is a loose match on ShopMonkey's side,
-// so we verify the returned customer actually owns the digits.
-async function findCustomerByPhone(apiKey, digits) {
-  const candidates = await smGet(apiKey, `/customer?phone=${encodeURIComponent(digits)}&limit=10`);
-  if (!Array.isArray(candidates)) return null;
-  return (
-    candidates.find((c) =>
-      Array.isArray(c.phoneNumbers) &&
-      c.phoneNumbers.some((p) => last10(p.number) === digits)
-    ) || null
-  );
+function last10(phone) {
+  if (!phone) return null;
+  const digits = String(phone).replace(/\D/g, "");
+  if (digits.length < 7) return null;
+  return digits.slice(-10);
+}
+
+// ---------------------------------------------------------------------------
+// Customer index — the only reliable phone/email matcher (see header notes).
+// ---------------------------------------------------------------------------
+
+async function fetchAllCustomers(apiKey) {
+  const all = [];
+  for (let skip = 0; skip <= 5000; skip += 100) {
+    const page = await smGet(apiKey, `/customer?limit=100&skip=${skip}`);
+    if (!Array.isArray(page) || page.length === 0) break;
+    all.push(...page);
+    if (page.length < 100) break;
+  }
+  return all.filter((c) => c && !c.deleted);
+}
+
+function buildCustomerIndex(customers) {
+  const byPhone = new Map();
+  const byEmail = new Map();
+  for (const c of customers) {
+    for (const p of c.phoneNumbers || []) {
+      const digits = last10(p.number);
+      if (digits && !byPhone.has(digits)) byPhone.set(digits, c);
+    }
+    for (const e of c.emails || []) {
+      const em = (e.email || "").toLowerCase().trim();
+      if (em && !byEmail.has(em)) byEmail.set(em, c);
+    }
+  }
+  return { byPhone, byEmail, total: customers.length };
+}
+
+// Memoized per apiKey — one scan serves qualify+convert for calls AND leads
+// within a sync run, and warm Lambda containers reuse it across cron ticks.
+const indexCache = new Map();
+async function getCustomerIndex(apiKey) {
+  const hit = indexCache.get(apiKey);
+  if (hit && Date.now() - hit.at < INDEX_TTL_MS) return hit.index;
+  const customers = await fetchAllCustomers(apiKey);
+  const index = buildCustomerIndex(customers);
+  indexCache.set(apiKey, { at: Date.now(), index });
+  return index;
 }
 
 async function listOrdersForCustomer(apiKey, customerId) {
-  // Page through the full history — heavy customers exceed the 100-row cap.
+  // Page through the full history with skip — heavy customers exceed the cap.
   const all = [];
-  for (let offset = 0; offset <= 400; offset += 100) {
-    const page = await smGet(apiKey, `/order?customerId=${encodeURIComponent(customerId)}&limit=100&offset=${offset}`);
+  for (let skip = 0; skip <= 900; skip += 100) {
+    const page = await smGet(apiKey, `/order?customerId=${encodeURIComponent(customerId)}&limit=100&skip=${skip}`);
     if (!Array.isArray(page) || page.length === 0) break;
     all.push(...page);
     if (page.length < 100) break;
@@ -94,12 +126,22 @@ function orderPaidAt(order) {
   return null;
 }
 
-// Customer lookup by email — ShopMonkey's dedicated search endpoint.
-async function findCustomerByEmail(apiKey, email) {
-  if (!email) return null;
-  const data = await smPost(apiKey, "/customer/email/search", { emails: [email] });
-  return Array.isArray(data) ? data[0] || null : null;
+function conversionData(order, customer) {
+  return {
+    converted: true,
+    convertedAt: new Date(order.createdDate),
+    revenueCents: order.totalCostCents ?? null,
+    shopmonkeyOrderId: String(order.id),
+    shopmonkeyCustomerId: String(customer.id),
+    orderStatus: order.status || null,
+    orderPaidAt: orderPaidAt(order),
+    conversionNote: `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`,
+  };
 }
+
+// ---------------------------------------------------------------------------
+// Sources — same dual env/integration pattern as RingCentral.
+// ---------------------------------------------------------------------------
 
 async function getShopmonkeySources() {
   const sources = [];
@@ -134,44 +176,64 @@ export async function shopmonkeySourceForClient(clientId) {
   return sources.find((s) => s.clientId === clientId) || null;
 }
 
-/**
- * Stitch calls -> ShopMonkey orders for one client.
- * Groups unconverted inbound calls by caller phone so each phone costs
- * at most 2 SM API calls regardless of call count.
- */
+// ---------------------------------------------------------------------------
+// Call stitch: qualify (SM customer match) + convert (order after call).
+// ---------------------------------------------------------------------------
+
 export async function stitchCallsToOrders(clientId) {
   const source = await shopmonkeySourceForClient(clientId);
   if (!source) return { skipped: true, reason: "no shopmonkey source" };
 
+  const index = await getCustomerIndex(source.apiKey);
+
+  // Qualify pass covers ALL non-manual calls so outbound/internal rows get
+  // healed to false and inbound matches to true on every sync.
   const calls = await prisma.wehowareCallEvent.findMany({
-    where: {
-      clientId,
-      converted: false,
-      direction: "Inbound",
-      fromNumber: { not: null },
-    },
+    where: { clientId, qualifiedManual: false },
     orderBy: { startTime: "asc" },
-    take: 500,
+    take: 2000,
   });
-  if (calls.length === 0) return { processed: 0, converted: 0, ordersMatched: 0 };
+  if (calls.length === 0) return { processed: 0, qualified: 0, converted: 0, customers: index.total };
 
-  // Group by caller — one customer+order lookup per unique phone.
-  const byPhone = new Map();
-  for (const call of calls) {
-    const digits = last10(call.fromNumber);
-    if (!digits) continue;
-    if (!byPhone.has(digits)) byPhone.set(digits, []);
-    byPhone.get(digits).push(call);
-  }
-
-  let converted = 0;
-  let ordersMatched = 0;
+  let qualifiedYes = 0;
+  let qualifiedNo = 0;
   const errors = [];
 
-  for (const [digits, phoneCalls] of byPhone) {
+  // Group unconverted inbound calls by caller for the conversion pass.
+  const byPhone = new Map();
+
+  for (const call of calls) {
+    const digits = call.direction === "Inbound" ? last10(call.fromNumber) : null;
+    const customer = digits ? index.byPhone.get(digits) : null;
+    const isQualified = Boolean(customer);
+
+    const updates = {};
+    if (call.qualified !== isQualified) updates.qualified = isQualified;
+    if (customer && call.shopmonkeyCustomerId !== String(customer.id)) {
+      updates.shopmonkeyCustomerId = String(customer.id);
+    }
+    if (Object.keys(updates).length) {
+      try {
+        await prisma.wehowareCallEvent.update({ where: { id: call.id }, data: updates });
+      } catch (err) {
+        errors.push({ id: call.id, error: String(err?.message || err).slice(0, 150) });
+      }
+    }
+    if (isQualified) qualifiedYes += 1;
+    else qualifiedNo += 1;
+
+    if (!call.converted && customer) {
+      if (!byPhone.has(digits)) byPhone.set(digits, { customer, calls: [] });
+      byPhone.get(digits).calls.push(call);
+    }
+  }
+
+  // Conversion pass — one order-list fetch per unique matched customer.
+  let converted = 0;
+  let ordersMatched = 0;
+
+  for (const [digits, { customer, calls: phoneCalls }] of byPhone) {
     try {
-      const customer = await findCustomerByPhone(source.apiKey, digits);
-      if (!customer) continue;
       const orders = await listOrdersForCustomer(source.apiKey, customer.id);
       if (orders.length === 0) continue;
 
@@ -179,10 +241,7 @@ export async function stitchCallsToOrders(clientId) {
       for (const order of orders) {
         const orderDate = new Date(order.createdDate);
         const eligible = phoneCalls.filter(
-          (c) =>
-            !c._converted &&
-            c.startTime <= orderDate &&
-            orderDate - c.startTime <= MAX_CALL_AGE_MS
+          (c) => !c._converted && c.startTime <= orderDate && orderDate - c.startTime <= MAX_CALL_AGE_MS
         );
         if (eligible.length === 0) continue;
         const call = eligible[eligible.length - 1];
@@ -190,78 +249,84 @@ export async function stitchCallsToOrders(clientId) {
 
         await prisma.wehowareCallEvent.update({
           where: { id: call.id },
-          data: {
-            converted: true,
-            convertedAt: orderDate,
-            revenueCents: order.totalCostCents ?? null,
-            shopmonkeyOrderId: String(order.id),
-            shopmonkeyCustomerId: String(customer.id),
-            orderStatus: order.status || null,
-            orderPaidAt: orderPaidAt(order),
-            conversionNote: `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`,
-          },
+          data: conversionData(order, customer),
         });
         converted += 1;
         ordersMatched += 1;
       }
     } catch (err) {
-      console.error(`[shopmonkey] stitch failed for phone ...${digits}:`, err.message);
+      console.error(`[shopmonkey] call stitch failed for phone ...${digits}:`, err.message);
       errors.push({ phone: `...${digits}`, error: String(err?.message || err).slice(0, 200) });
     }
   }
 
-  return { processed: calls.length, phones: byPhone.size, converted, ordersMatched, errors };
+  return { processed: calls.length, customers: index.total, qualifiedYes, qualifiedNo, converted, ordersMatched, errors };
 }
 
-/**
- * Stitch form lead events -> ShopMonkey orders for one client.
- * Groups unconverted leads by email (precise match via /customer/email/search),
- * falling back to phone when a lead has no email. A lead carrying
- * shopmonkeyOrderId (order opened at submit time) force-matches that order;
- * otherwise last-touch: the order credits the latest lead before it.
- */
+// ---------------------------------------------------------------------------
+// Lead stitch: qualify (email OR phone match) + convert (order after submit).
+// ---------------------------------------------------------------------------
+
 export async function stitchLeadEventsToOrders(clientId) {
   const source = await shopmonkeySourceForClient(clientId);
   if (!source) return { skipped: true, reason: "no shopmonkey source" };
 
+  const index = await getCustomerIndex(source.apiKey);
+
   const leads = await prisma.wehowareLeadEvent.findMany({
     where: {
       clientId,
-      converted: false,
+      qualifiedManual: false,
       OR: [{ email: { not: null } }, { phone: { not: null } }],
     },
     orderBy: { submittedAt: "asc" },
-    take: 500,
+    take: 1000,
   });
-  if (leads.length === 0) return { processed: 0, converted: 0, ordersMatched: 0 };
+  if (leads.length === 0) return { processed: 0, qualified: 0, converted: 0, customers: index.total };
 
-  // Group by contact key: "email:<addr>" preferred, else "phone:<digits>".
-  const groups = new Map();
+  let qualifiedYes = 0;
+  const errors = [];
+
+  // Group by customer for the conversion pass.
+  const byCustomer = new Map();
+
   for (const lead of leads) {
-    const key = lead.email
-      ? `email:${lead.email.toLowerCase()}`
-      : `phone:${last10(lead.phone)}`;
-    if (key === "phone:null") continue;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(lead);
+    const email = (lead.email || "").toLowerCase().trim();
+    const digits = last10(lead.phone);
+    const customer = (email && index.byEmail.get(email)) || (digits && index.byPhone.get(digits)) || null;
+
+    const updates = {};
+    if (lead.qualified !== Boolean(customer)) updates.qualified = Boolean(customer);
+    if (customer && lead.shopmonkeyCustomerId !== String(customer.id)) {
+      updates.shopmonkeyCustomerId = String(customer.id);
+    }
+    if (Object.keys(updates).length) {
+      try {
+        await prisma.wehowareLeadEvent.update({ where: { id: lead.id }, data: updates });
+      } catch (err) {
+        errors.push({ id: lead.id, error: String(err?.message || err).slice(0, 150) });
+      }
+    }
+    if (customer) {
+      qualifiedYes += 1;
+      if (!lead.converted) {
+        if (!byCustomer.has(customer.id)) byCustomer.set(customer.id, { customer, leads: [] });
+        byCustomer.get(customer.id).leads.push(lead);
+      }
+    }
   }
 
   let converted = 0;
   let ordersMatched = 0;
-  const errors = [];
 
-  for (const [key, groupLeads] of groups) {
+  for (const [customerId, { customer, leads: custLeads }] of byCustomer) {
     try {
-      const [kind, value] = key.split(":", 2);
-      const customer =
-        kind === "email" ? await findCustomerByEmail(source.apiKey, value) : await findCustomerByPhone(source.apiKey, value);
-      if (!customer) continue;
-      const orders = await listOrdersForCustomer(source.apiKey, customer.id);
+      const orders = await listOrdersForCustomer(source.apiKey, customerId);
       if (orders.length === 0) continue;
 
       for (const order of orders) {
         const orderDate = new Date(order.createdDate);
-        const eligible = groupLeads.filter(
+        const eligible = custLeads.filter(
           (l) =>
             !l._converted &&
             (l.shopmonkeyOrderId === String(order.id) ||
@@ -273,33 +338,24 @@ export async function stitchLeadEventsToOrders(clientId) {
 
         await prisma.wehowareLeadEvent.update({
           where: { id: lead.id },
-          data: {
-            converted: true,
-            convertedAt: orderDate,
-            revenueCents: order.totalCostCents ?? null,
-            shopmonkeyOrderId: String(order.id),
-            shopmonkeyCustomerId: String(customer.id),
-            orderStatus: order.status || null,
-            orderPaidAt: orderPaidAt(order),
-            conversionNote: `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`,
-          },
+          data: conversionData(order, customer),
         });
         converted += 1;
         ordersMatched += 1;
       }
     } catch (err) {
-      console.error(`[shopmonkey] lead stitch failed for ${key}:`, err.message);
-      errors.push({ key, error: String(err?.message || err).slice(0, 200) });
+      console.error(`[shopmonkey] lead stitch failed for customer ${customerId}:`, err.message);
+      errors.push({ customerId, error: String(err?.message || err).slice(0, 200) });
     }
   }
 
-  return { processed: leads.length, contacts: groups.size, converted, ordersMatched, errors };
+  return { processed: leads.length, customers: index.total, qualifiedYes, converted, ordersMatched, errors };
 }
 
 /**
  * Refresh revenue/status on already-converted calls + lead events whose
- * linked ShopMonkey order has since been priced/invoiced/paid. Processes
- * the most recently converted records each run so totals track the order.
+ * linked ShopMonkey order has since been priced/invoiced/paid — this is what
+ * moves revenue from pipeline to collected as estimates become invoices.
  */
 export async function refreshConvertedRevenue(clientId) {
   const source = await shopmonkeySourceForClient(clientId);
@@ -323,7 +379,6 @@ export async function refreshConvertedRevenue(clientId) {
   const records = [...calls.map((r) => ({ ...r, model: "call" })), ...leads.map((r) => ({ ...r, model: "lead" }))];
   if (records.length === 0) return { refreshed: 0, updated: 0 };
 
-  // Group by customer so each unique customer costs one order-list call.
   const byCustomer = new Map();
   for (const r of records) {
     if (!r.shopmonkeyCustomerId) continue;

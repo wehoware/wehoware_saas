@@ -62,11 +62,13 @@ async function getAccessToken({ clientId, clientSecret, jwt }) {
 async function fetchCallLogPage(token, { dateFrom, dateTo, page = 1, scope = "extension" }) {
   const params = new URLSearchParams({
     view: "Detailed",
-    withRecording: "true",
     perPage: "1000",
     page: String(page),
     dateFrom: dateFrom.toISOString(),
     dateTo: dateTo.toISOString(),
+    // NOTE: withRecording=true is NOT set — empirically it acts as a filter
+    // dropping every record without a recording (missed/voicemail/short calls),
+    // and the Detailed view already includes recording info without it.
   });
   // Extension-level log only needs ReadCallLog; company-level needs ReadCompanyCallLog.
   const path = scope === "company" ? "account/~/call-log" : "account/~/extension/~/call-log";
@@ -113,7 +115,9 @@ function mapRecord(rec) {
     result,
     recordingUrl: rec.recording?.uri || null,
     extension: rec.extension?.extensionNumber ? String(rec.extension.extensionNumber) : null,
-    qualified: !missed && (durationSec || 0) >= 60,
+    // qualified is intentionally NOT set here — the ShopMonkey stitch owns it
+    // (qualified = caller exists as an SM customer). Leaving it out of the
+    // upsert means syncs never clobber stitch/manual values.
     missedCall: missed,
     rawPayload: rec,
   };

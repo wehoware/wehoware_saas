@@ -228,6 +228,48 @@ export async function stitchCallsToOrders(clientId) {
     }
   }
 
+  // Claims + duplicate healing. An order may only ever convert ONE
+  // interaction (last-touch). Without the guard, every sync would credit
+  // the next-oldest unconverted call to the same order and multiply
+  // revenue. Healing: orders already credited to multiple rows keep only
+  // the latest interaction before the order; the rest are unconverted.
+  const [claimedCalls, claimedLeads] = await Promise.all([
+    prisma.wehowareCallEvent.findMany({
+      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
+      select: { id: true, shopmonkeyOrderId: true, startTime: true },
+    }),
+    prisma.wehowareLeadEvent.findMany({
+      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
+      select: { id: true, shopmonkeyOrderId: true, submittedAt: true },
+    }),
+  ]);
+  const claimedOrders = new Set([...claimedCalls, ...claimedLeads].map((r) => r.shopmonkeyOrderId));
+
+  let healed = 0;
+  const callsByOrder = new Map();
+  for (const r of claimedCalls) {
+    if (!callsByOrder.has(r.shopmonkeyOrderId)) callsByOrder.set(r.shopmonkeyOrderId, []);
+    callsByOrder.get(r.shopmonkeyOrderId).push(r);
+  }
+  for (const rows of callsByOrder.values()) {
+    if (rows.length < 2) continue;
+    rows.sort((a, b) => b.startTime - a.startTime);
+    for (const dupe of rows.slice(1)) {
+      try {
+        await prisma.wehowareCallEvent.update({
+          where: { id: dupe.id },
+          data: {
+            converted: false, convertedAt: null, revenueCents: null,
+            shopmonkeyOrderId: null, orderStatus: null, orderPaidAt: null, conversionNote: null,
+          },
+        });
+        healed += 1;
+      } catch (err) {
+        errors.push({ id: dupe.id, error: `heal: ${String(err?.message || err).slice(0, 120)}` });
+      }
+    }
+  }
+
   // Conversion pass — one order-list fetch per unique matched customer.
   let converted = 0;
   let ordersMatched = 0;
@@ -237,8 +279,9 @@ export async function stitchCallsToOrders(clientId) {
       const orders = await listOrdersForCustomer(source.apiKey, customer.id);
       if (orders.length === 0) continue;
 
-      // Last-touch: each order credits the latest call placed before it.
+      // Last-touch: each unclaimed order credits the latest call before it.
       for (const order of orders) {
+        if (claimedOrders.has(String(order.id))) continue;
         const orderDate = new Date(order.createdDate);
         const eligible = phoneCalls.filter(
           (c) => !c._converted && c.startTime <= orderDate && orderDate - c.startTime <= MAX_CALL_AGE_MS
@@ -251,6 +294,7 @@ export async function stitchCallsToOrders(clientId) {
           where: { id: call.id },
           data: conversionData(order, customer),
         });
+        claimedOrders.add(String(order.id));
         converted += 1;
         ordersMatched += 1;
       }
@@ -260,7 +304,7 @@ export async function stitchCallsToOrders(clientId) {
     }
   }
 
-  return { processed: calls.length, customers: index.total, qualifiedYes, qualifiedNo, converted, ordersMatched, errors };
+  return { processed: calls.length, customers: index.total, qualifiedYes, qualifiedNo, converted, ordersMatched, healed, errors };
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +360,48 @@ export async function stitchLeadEventsToOrders(clientId) {
     }
   }
 
+  // Claims guard + duplicate healing — same rule as calls: an order
+  // converts exactly one interaction, ever (see stitchCallsToOrders).
+  const [claimedCalls, claimedLeads] = await Promise.all([
+    prisma.wehowareCallEvent.findMany({
+      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
+      select: { shopmonkeyOrderId: true },
+    }),
+    prisma.wehowareLeadEvent.findMany({
+      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
+      select: { id: true, shopmonkeyOrderId: true, submittedAt: true },
+    }),
+  ]);
+  const claimedOrders = new Set([
+    ...claimedCalls.map((r) => r.shopmonkeyOrderId),
+    ...claimedLeads.map((r) => r.shopmonkeyOrderId),
+  ]);
+
+  let healed = 0;
+  const leadsByOrder = new Map();
+  for (const r of claimedLeads) {
+    if (!leadsByOrder.has(r.shopmonkeyOrderId)) leadsByOrder.set(r.shopmonkeyOrderId, []);
+    leadsByOrder.get(r.shopmonkeyOrderId).push(r);
+  }
+  for (const rows of leadsByOrder.values()) {
+    if (rows.length < 2) continue;
+    rows.sort((a, b) => b.submittedAt - a.submittedAt);
+    for (const dupe of rows.slice(1)) {
+      try {
+        await prisma.wehowareLeadEvent.update({
+          where: { id: dupe.id },
+          data: {
+            converted: false, convertedAt: null, revenueCents: null,
+            shopmonkeyOrderId: null, orderStatus: null, orderPaidAt: null, conversionNote: null,
+          },
+        });
+        healed += 1;
+      } catch (err) {
+        errors.push({ id: dupe.id, error: `heal: ${String(err?.message || err).slice(0, 120)}` });
+      }
+    }
+  }
+
   let converted = 0;
   let ordersMatched = 0;
 
@@ -325,12 +411,12 @@ export async function stitchLeadEventsToOrders(clientId) {
       if (orders.length === 0) continue;
 
       for (const order of orders) {
+        if (claimedOrders.has(String(order.id))) continue;
         const orderDate = new Date(order.createdDate);
         const eligible = custLeads.filter(
           (l) =>
             !l._converted &&
-            (l.shopmonkeyOrderId === String(order.id) ||
-              (l.submittedAt <= orderDate && orderDate - l.submittedAt <= MAX_CALL_AGE_MS))
+            (l.submittedAt <= orderDate && orderDate - l.submittedAt <= MAX_CALL_AGE_MS)
         );
         if (eligible.length === 0) continue;
         const lead = eligible[eligible.length - 1];
@@ -340,6 +426,7 @@ export async function stitchLeadEventsToOrders(clientId) {
           where: { id: lead.id },
           data: conversionData(order, customer),
         });
+        claimedOrders.add(String(order.id));
         converted += 1;
         ordersMatched += 1;
       }
@@ -349,7 +436,7 @@ export async function stitchLeadEventsToOrders(clientId) {
     }
   }
 
-  return { processed: leads.length, customers: index.total, qualifiedYes, converted, ordersMatched, errors };
+  return { processed: leads.length, customers: index.total, qualifiedYes, converted, ordersMatched, healed, errors };
 }
 
 /**

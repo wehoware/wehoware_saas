@@ -175,7 +175,7 @@ async function syncSource(source) {
     const mapped = mapRecord(rec);
     await prisma.wehowareCallEvent.upsert({
       where: {
-        wehoware_call_events_client_external_unique: {
+        clientId_externalId: {
           clientId: source.clientId,
           externalId: mapped.externalId,
         },

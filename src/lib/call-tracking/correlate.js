@@ -12,28 +12,13 @@
  * Google Business Profile, manual dial, or offline sources).
  */
 import { prisma } from "@/lib/prisma";
+import { sourceFromAttribution } from "@/lib/call-tracking/source";
 
 // How far back before the call a click can sit. Mobile tel: taps dial
 // within seconds; 5 minutes covers hesitation + slow devices.
 const MATCH_WINDOW_MS = 5 * 60 * 1000;
 // Small forward slack for server/browser clock skew.
 const CLOCK_SKEW_MS = 30 * 1000;
-
-function sourceFromClick(click) {
-  if (click.gclid || click.gbraid || click.wbraid) return "google_ads";
-  const medium = (click.utmMedium || "").toLowerCase();
-  const source = (click.utmSource || "").toLowerCase();
-  if (medium === "cpc" && source === "google") return "google_ads";
-  if (source.includes("facebook") || source.includes("instagram") || source.includes("meta")) {
-    return medium === "cpc" || medium === "paid" ? "meta_ads" : "meta_organic";
-  }
-  if (source) return `utm:${source}`;
-  const ref = (click.referrer || "").toLowerCase();
-  if (ref.includes("google.")) return "google_organic";
-  if (ref.includes("bing.")) return "bing_organic";
-  if (ref) return "referral";
-  return "direct";
-}
 
 export async function correlateCalls(clientId) {
   const calls = await prisma.wehowareCallEvent.findMany({
@@ -68,7 +53,7 @@ export async function correlateCalls(clientId) {
       const ambiguous = candidates.length > 1 || usedClickIds.has(click.id);
       usedClickIds.add(click.id);
       update = {
-        attributedSource: sourceFromClick(click),
+        attributedSource: sourceFromAttribution(click),
         attributionConfidence: ambiguous ? "low" : "high",
         matchedClickId: click.id,
       };

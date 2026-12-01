@@ -46,6 +46,19 @@ async function smGet(apiKey, path) {
   return data?.data;
 }
 
+async function smPost(apiKey, path, body) {
+  const res = await fetch(`${SM_API_BASE}${path}`, {
+    method: "POST",
+    headers: headers(apiKey),
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(`ShopMonkey POST ${path} failed (${res.status}): ${JSON.stringify(data).slice(0, 200)}`);
+  }
+  return data?.data;
+}
+
 // Customer lookup by phone. ?phone= is a loose match on ShopMonkey's side,
 // so we verify the returned customer actually owns the digits.
 async function findCustomerByPhone(apiKey, digits) {
@@ -65,6 +78,13 @@ async function listOrdersForCustomer(apiKey, customerId) {
   return orders
     .filter((o) => !o.deleted && o.createdDate)
     .sort((a, b) => new Date(a.createdDate) - new Date(b.createdDate));
+}
+
+// Customer lookup by email — ShopMonkey's dedicated search endpoint.
+async function findCustomerByEmail(apiKey, email) {
+  if (!email) return null;
+  const data = await smPost(apiKey, "/customer/email/search", { emails: [email] });
+  return Array.isArray(data) ? data[0] || null : null;
 }
 
 async function getShopmonkeySources() {
@@ -175,4 +195,152 @@ export async function stitchCallsToOrders(clientId) {
   }
 
   return { processed: calls.length, phones: byPhone.size, converted, ordersMatched, errors };
+}
+
+/**
+ * Stitch form lead events -> ShopMonkey orders for one client.
+ * Groups unconverted leads by email (precise match via /customer/email/search),
+ * falling back to phone when a lead has no email. A lead carrying
+ * shopmonkeyOrderId (order opened at submit time) force-matches that order;
+ * otherwise last-touch: the order credits the latest lead before it.
+ */
+export async function stitchLeadEventsToOrders(clientId) {
+  const source = await shopmonkeySourceForClient(clientId);
+  if (!source) return { skipped: true, reason: "no shopmonkey source" };
+
+  const leads = await prisma.wehowareLeadEvent.findMany({
+    where: {
+      clientId,
+      converted: false,
+      OR: [{ email: { not: null } }, { phone: { not: null } }],
+    },
+    orderBy: { submittedAt: "asc" },
+    take: 500,
+  });
+  if (leads.length === 0) return { processed: 0, converted: 0, ordersMatched: 0 };
+
+  // Group by contact key: "email:<addr>" preferred, else "phone:<digits>".
+  const groups = new Map();
+  for (const lead of leads) {
+    const key = lead.email
+      ? `email:${lead.email.toLowerCase()}`
+      : `phone:${last10(lead.phone)}`;
+    if (key === "phone:null") continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(lead);
+  }
+
+  let converted = 0;
+  let ordersMatched = 0;
+  const errors = [];
+
+  for (const [key, groupLeads] of groups) {
+    try {
+      const [kind, value] = key.split(":", 2);
+      const customer =
+        kind === "email" ? await findCustomerByEmail(source.apiKey, value) : await findCustomerByPhone(source.apiKey, value);
+      if (!customer) continue;
+      const orders = await listOrdersForCustomer(source.apiKey, customer.id);
+      if (orders.length === 0) continue;
+
+      for (const order of orders) {
+        const orderDate = new Date(order.createdDate);
+        const eligible = groupLeads.filter(
+          (l) =>
+            !l._converted &&
+            (l.shopmonkeyOrderId === String(order.id) ||
+              (l.submittedAt <= orderDate && orderDate - l.submittedAt <= MAX_CALL_AGE_MS))
+        );
+        if (eligible.length === 0) continue;
+        const lead = eligible[eligible.length - 1];
+        lead._converted = true;
+
+        await prisma.wehowareLeadEvent.update({
+          where: { id: lead.id },
+          data: {
+            converted: true,
+            convertedAt: orderDate,
+            revenueCents: order.totalCostCents ?? null,
+            shopmonkeyOrderId: String(order.id),
+            shopmonkeyCustomerId: String(customer.id),
+            conversionNote: `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`,
+          },
+        });
+        converted += 1;
+        ordersMatched += 1;
+      }
+    } catch (err) {
+      console.error(`[shopmonkey] lead stitch failed for ${key}:`, err.message);
+      errors.push({ key, error: String(err?.message || err).slice(0, 200) });
+    }
+  }
+
+  return { processed: leads.length, contacts: groups.size, converted, ordersMatched, errors };
+}
+
+/**
+ * Refresh revenue/status on already-converted calls + lead events whose
+ * linked ShopMonkey order has since been priced/invoiced/paid. Processes
+ * the most recently converted records each run so totals track the order.
+ */
+export async function refreshConvertedRevenue(clientId) {
+  const source = await shopmonkeySourceForClient(clientId);
+  if (!source) return { skipped: true, reason: "no shopmonkey source" };
+
+  const [calls, leads] = await Promise.all([
+    prisma.wehowareCallEvent.findMany({
+      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
+      orderBy: { convertedAt: "desc" },
+      take: 200,
+      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true },
+    }),
+    prisma.wehowareLeadEvent.findMany({
+      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
+      orderBy: { convertedAt: "desc" },
+      take: 200,
+      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true },
+    }),
+  ]);
+
+  const records = [...calls.map((r) => ({ ...r, model: "call" })), ...leads.map((r) => ({ ...r, model: "lead" }))];
+  if (records.length === 0) return { refreshed: 0, updated: 0 };
+
+  // Group by customer so each unique customer costs one order-list call.
+  const byCustomer = new Map();
+  for (const r of records) {
+    if (!r.shopmonkeyCustomerId) continue;
+    if (!byCustomer.has(r.shopmonkeyCustomerId)) byCustomer.set(r.shopmonkeyCustomerId, []);
+    byCustomer.get(r.shopmonkeyCustomerId).push(r);
+  }
+
+  let refreshed = 0;
+  let updated = 0;
+
+  for (const [customerId, recs] of [...byCustomer].slice(0, 100)) {
+    try {
+      const orders = await listOrdersForCustomer(source.apiKey, customerId);
+      refreshed += 1;
+      const byId = new Map(orders.map((o) => [String(o.id), o]));
+      for (const rec of recs) {
+        const order = byId.get(rec.shopmonkeyOrderId);
+        if (!order) continue;
+        const note = `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`;
+        if (order.totalCostCents === rec.revenueCents && note === rec.conversionNote) continue;
+        const data = {
+          revenueCents: order.totalCostCents ?? rec.revenueCents,
+          conversionNote: note,
+        };
+        if (rec.model === "call") {
+          await prisma.wehowareCallEvent.update({ where: { id: rec.id }, data });
+        } else {
+          await prisma.wehowareLeadEvent.update({ where: { id: rec.id }, data });
+        }
+        updated += 1;
+      }
+    } catch (err) {
+      console.error(`[shopmonkey] refresh failed for customer ${customerId}:`, err.message);
+    }
+  }
+
+  return { refreshed, updated };
 }

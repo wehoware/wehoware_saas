@@ -97,6 +97,7 @@ model WehowareClient {
   notifications         WehowareNotification[]
   callClicks         WehowareCallClick[]
   callEvents         WehowareCallEvent[]
+  leadEvents         WehowareLeadEvent[]
 
   @@map("wehoware_clients")
 }
@@ -3018,4 +3019,54 @@ model WehowareCallEvent {
   @@index([integrationId])
   @@index([matchedClickId])
   @@map("wehoware_call_events")
+}
+
+/// A form submission on a client website (contact-us / quote / partial lead),
+/// forwarded by the site's /api/contact handler to /api/public/lead-events.
+/// Unlike calls, the attribution comes WITH the submission (the visitor's
+/// stored gclid/UTMs), so attributedSource is computed at ingest — no
+/// probabilistic correlation pass needed. Conversion fields are filled by
+/// the ShopMonkey stitch in src/lib/shopmonkey/index.js.
+model WehowareLeadEvent {
+  id             String    @id @default(uuid()) @db.VarChar(36)
+  clientId       String    @map("client_id") @db.VarChar(36)
+  submittedAt    DateTime  @map("submitted_at")
+  formType       String?   @map("form_type") @db.VarChar(50)
+  name           String?   @db.VarChar(255)
+  email          String?   @db.VarChar(255)
+  phone          String?   @db.VarChar(50)
+  service        String?   @db.VarChar(255)
+  message        String?   @db.Text
+  preferredDate  String?   @map("preferred_date") @db.VarChar(100)
+  vehicleSummary String?   @map("vehicle_summary") @db.VarChar(500)
+  landingPage    String?   @map("landing_page") @db.VarChar(500)
+  referrer       String?   @db.VarChar(500)
+  gclid          String?   @db.VarChar(255)
+  gbraid         String?   @db.VarChar(255)
+  wbraid         String?   @db.VarChar(255)
+  utmSource      String?   @map("utm_source") @db.VarChar(255)
+  utmMedium      String?   @map("utm_medium") @db.VarChar(255)
+  utmCampaign    String?   @map("utm_campaign") @db.VarChar(255)
+  utmTerm        String?   @map("utm_term") @db.VarChar(255)
+  utmContent     String?   @map("utm_content") @db.VarChar(255)
+  sessionToken   String?   @map("session_token") @db.VarChar(64)
+  ipHash         String?   @map("ip_hash") @db.VarChar(64)
+  userAgent      String?   @map("user_agent") @db.VarChar(500)
+  attributedSource String? @map("attributed_source") @db.VarChar(100)
+  converted      Boolean   @default(false)
+  convertedAt    DateTime? @map("converted_at")
+  revenueCents   Int?      @map("revenue_cents")
+  conversionNote String?   @map("conversion_note") @db.VarChar(500)
+  shopmonkeyOrderId    String? @map("shopmonkey_order_id") @db.VarChar(64)
+  shopmonkeyCustomerId String? @map("shopmonkey_customer_id") @db.VarChar(64)
+  crmContactId   String?   @map("crm_contact_id") @db.VarChar(36)
+  rawPayload     Json?     @map("raw_payload") @db.Json
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  client WehowareClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, submittedAt])
+  @@index([clientId, email])
+  @@map("wehoware_lead_events")
 }

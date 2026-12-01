@@ -37,6 +37,8 @@ import {
   Search,
   X,
   ArrowRight,
+  Users,
+  FileText,
 } from "lucide-react";
 import {
   BarChart,
@@ -80,6 +82,13 @@ const SOURCE_OPTIONS = [
   ["pending", "Pending (unattributed)"],
 ];
 
+const FORM_TYPE_LABELS = {
+  contact: "Contact form",
+  quote: "Quote request",
+  "lead-partial": "Partial lead",
+  form: "Form",
+};
+
 function sourceLabel(source) {
   if (!source) return "Pending";
   if (source.startsWith("utm:")) return source.slice(4);
@@ -105,65 +114,103 @@ function fmtDateTime(d) {
   });
 }
 
-// Expanded journey panel: click -> call -> ShopMonkey order.
-function JourneyStages({ call }) {
-  const click = call.matchedClick;
+// Expanded journey panel — adapts to lead kind.
+// Call:  web click -> call -> ShopMonkey order
+// Form:  ad/visit context -> form submission -> ShopMonkey order
+function JourneyStages({ lead }) {
+  const isCall = lead.kind === "call";
   const stage = "flex-1 min-w-[200px] rounded-md border bg-background p-3";
   const label = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-1.5";
   const kv = "text-xs text-muted-foreground leading-relaxed";
+
+  let stage1;
+  if (isCall) {
+    const click = lead.matchedClick;
+    stage1 = click ? (
+      <div className={kv}>
+        <div>{fmtDateTime(click.clickedAt)}</div>
+        {click.utmCampaign && <div>Campaign: <span className="text-foreground">{click.utmCampaign}</span></div>}
+        {(click.utmSource || click.utmMedium) && (
+          <div>Source: {[click.utmSource, click.utmMedium].filter(Boolean).join(" / ")}</div>
+        )}
+        {click.utmTerm && <div>Keyword: {click.utmTerm}</div>}
+        {click.gclid && <div>gclid: present</div>}
+        {click.landingPage && <div className="truncate">Landing: {click.landingPage}</div>}
+        {click.referrer && <div className="truncate">Referrer: {click.referrer}</div>}
+      </div>
+    ) : (
+      <div className={kv}>No web click — caller likely came from Google Business Profile, maps, or offline.</div>
+    );
+  } else {
+    stage1 = (
+      <div className={kv}>
+        {lead.utmCampaign && <div>Campaign: <span className="text-foreground">{lead.utmCampaign}</span></div>}
+        {(lead.utmSource || lead.utmMedium) && (
+          <div>Source: {[lead.utmSource, lead.utmMedium].filter(Boolean).join(" / ")}</div>
+        )}
+        {lead.utmTerm && <div>Keyword: {lead.utmTerm}</div>}
+        {lead.gclid && <div>gclid: present</div>}
+        {lead.landingPage && <div className="truncate">Landing: {lead.landingPage}</div>}
+        {lead.referrer && <div className="truncate">Referrer: {lead.referrer}</div>}
+        {!lead.utmCampaign && !lead.gclid && !lead.utmSource && <div>Direct / no ad attribution</div>}
+      </div>
+    );
+  }
+
+  const stage2 = isCall ? (
+    <div className={kv}>
+      <div>{fmtDateTime(lead.startTime)} — {lead.direction || "call"} {lead.direction === "Inbound" ? "from" : "to"} <span className="text-foreground">{lead.direction === "Inbound" ? (lead.fromNumber || "?") : (lead.toNumber || "?")}</span></div>
+      <div>Duration: {fmtDuration(lead.durationSec)} · Result: {lead.result || "—"}</div>
+      {lead.recordingUrl && (
+        <div><a href={lead.recordingUrl} target="_blank" rel="noreferrer" className="underline">Recording</a></div>
+      )}
+    </div>
+  ) : (
+    <div className={kv}>
+      <div>{fmtDateTime(lead.submittedAt)} — <span className="text-foreground">{FORM_TYPE_LABELS[lead.formType] || lead.formType || "Form"}</span></div>
+      {lead.service && <div>Service: <span className="text-foreground">{lead.service}</span></div>}
+      {lead.preferredDate && <div>Preferred: {lead.preferredDate}</div>}
+      {lead.vehicleSummary && <div>Vehicle: {lead.vehicleSummary}</div>}
+      {lead.message && <div className="line-clamp-3">Message: {lead.message}</div>}
+    </div>
+  );
+
+  const stage3 = lead.converted ? (
+    <div className={kv}>
+      <div className="text-foreground font-medium">{lead.conversionNote || "Order linked"}</div>
+      {lead.convertedAt && <div>Created: {fmtDateTime(lead.convertedAt)}</div>}
+      {lead.revenueCents != null && <div>Revenue: <span className="text-foreground font-medium">{fmtMoney(lead.revenueCents)}</span></div>}
+    </div>
+  ) : (
+    <div className={kv}>No order linked yet — the stitch matches on the next sync once an order exists for this contact.</div>
+  );
+
   return (
     <div className="flex flex-col md:flex-row items-stretch gap-3 py-1">
       <div className={stage}>
-        <div className={label}>1 · Website click</div>
-        {click ? (
-          <div className={kv}>
-            <div>{fmtDateTime(click.clickedAt)}</div>
-            {click.utmCampaign && <div>Campaign: <span className="text-foreground">{click.utmCampaign}</span></div>}
-            {(click.utmSource || click.utmMedium) && (
-              <div>Source: {[click.utmSource, click.utmMedium].filter(Boolean).join(" / ")}</div>
-            )}
-            {click.utmTerm && <div>Keyword: {click.utmTerm}</div>}
-            {click.gclid && <div>gclid: present</div>}
-            {click.landingPage && <div className="truncate">Landing: {click.landingPage}</div>}
-            {click.referrer && <div className="truncate">Referrer: {click.referrer}</div>}
-          </div>
-        ) : (
-          <div className={kv}>No web click — caller likely came from Google Business Profile, maps, or offline.</div>
-        )}
+        <div className={label}>1 · {isCall ? "Website click" : "Ad / visit"}</div>
+        {stage1}
       </div>
       <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
       <div className={stage}>
-        <div className={label}>2 · Call</div>
-        <div className={kv}>
-          <div>{fmtDateTime(call.startTime)} — {call.direction || "call"} {call.direction === "Inbound" ? "from" : "to"} <span className="text-foreground">{call.direction === "Inbound" ? (call.fromNumber || "?") : (call.toNumber || "?")}</span></div>
-          <div>Duration: {fmtDuration(call.durationSec)} · Result: {call.result || "—"}</div>
-          {call.recordingUrl && (
-            <div><a href={call.recordingUrl} target="_blank" rel="noreferrer" className="underline">Recording</a></div>
-          )}
-        </div>
+        <div className={label}>2 · {isCall ? "Call" : "Form submission"}</div>
+        {stage2}
       </div>
       <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
       <div className={stage}>
         <div className={label}>3 · ShopMonkey order</div>
-        {call.converted ? (
-          <div className={kv}>
-            <div className="text-foreground font-medium">{call.conversionNote || "Order linked"}</div>
-            {call.convertedAt && <div>Created: {fmtDateTime(call.convertedAt)}</div>}
-            {call.revenueCents != null && <div>Revenue: <span className="text-foreground font-medium">{fmtMoney(call.revenueCents)}</span></div>}
-          </div>
-        ) : (
-          <div className={kv}>No order linked yet — the stitch matches on the next sync once an order exists for this caller.</div>
-        )}
+        {stage3}
       </div>
     </div>
   );
 }
 
-export default function CallsPage() {
+export default function LeadsPage() {
   const { activeClient, isLoading: authLoading } = useAuth();
   const [days, setDays] = useState(30);
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
+  const [type, setType] = useState("all");
   const [direction, setDirection] = useState("all");
   const [status, setStatus] = useState("all");
   const [flag, setFlag] = useState("all");
@@ -185,7 +232,7 @@ export default function CallsPage() {
     return () => clearTimeout(t);
   }, [qInput]);
 
-  const fetchCalls = useCallback(async () => {
+  const fetchLeads = useCallback(async () => {
     if (!activeClient) return;
     setLoading(true);
     try {
@@ -204,24 +251,25 @@ export default function CallsPage() {
         limit: String(pageSize),
         page: String(page),
       });
+      if (type !== "all") params.set("type", type);
       if (direction !== "all") params.set("direction", direction);
       if (status !== "all") params.set("status", status);
       if (flag !== "all") params.set("flag", flag);
       if (source !== "all") params.set("source", source);
       if (q) params.set("q", q);
-      const res = await fetch(`/api/v1/calls?${params}`);
-      if (!res.ok) throw new Error(`Failed to load calls (${res.status})`);
+      const res = await fetch(`/api/v1/leads?${params}`);
+      if (!res.ok) throw new Error(`Failed to load leads (${res.status})`);
       setData(await res.json());
     } catch (err) {
-      toast.error(err.message || "Failed to load calls");
+      toast.error(err.message || "Failed to load leads");
     } finally {
       setLoading(false);
     }
-  }, [activeClient, days, customRange, customFrom, customTo, direction, status, flag, source, q, page, pageSize]);
+  }, [activeClient, days, customRange, customFrom, customTo, type, direction, status, flag, source, q, page, pageSize]);
 
   useEffect(() => {
-    if (!authLoading && activeClient) fetchCalls();
-  }, [authLoading, activeClient, fetchCalls]);
+    if (!authLoading && activeClient) fetchLeads();
+  }, [authLoading, activeClient, fetchLeads]);
 
   const runSync = useCallback(async () => {
     setSyncing(true);
@@ -235,40 +283,43 @@ export default function CallsPage() {
       } else if (r?.ok === false) {
         toast.error(r.error || "Sync failed");
       } else {
+        const sc = r?.stitched?.calls?.converted ?? 0;
+        const sl = r?.stitched?.leads?.converted ?? 0;
         toast.success(
-          `Sync done: ${r?.upserted ?? 0} calls imported, ${r?.correlated?.attributed ?? 0} attributed, ${r?.stitched?.converted ?? 0} converted`
+          `Sync done: ${r?.upserted ?? 0} calls imported, ${r?.correlated?.attributed ?? 0} attributed, ${sc + sl} converted`
         );
       }
-      fetchCalls();
+      fetchLeads();
     } catch (err) {
       toast.error(err.message || "Sync failed");
     } finally {
       setSyncing(false);
     }
-  }, [fetchCalls]);
+  }, [fetchLeads]);
 
-  const calls = data?.calls || [];
+  const leads = data?.leads || [];
   const summary = data?.summary || {};
   const total = data?.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const hasFilters = direction !== "all" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
+  const hasFilters = type !== "all" || direction !== "all" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
   const clearFilters = () => {
-    setDirection("all"); setStatus("all"); setFlag("all"); setSource("all");
+    setType("all"); setDirection("all"); setStatus("all"); setFlag("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
   const onFilter = (setter) => (v) => { setter(v); setPage(1); };
 
   const dailySeries = useMemo(() => {
     const buckets = {};
-    for (const c of calls) {
-      const day = new Date(c.startTime).toISOString().slice(0, 10);
-      buckets[day] = (buckets[day] || 0) + 1;
+    for (const l of leads) {
+      const day = new Date(l.time).toISOString().slice(0, 10);
+      if (!buckets[day]) buckets[day] = { calls: 0, forms: 0 };
+      buckets[day][l.kind === "call" ? "calls" : "forms"] += 1;
     }
     return Object.entries(buckets)
-      .map(([day, count]) => ({ day: day.slice(5), count }))
+      .map(([day, v]) => ({ day: day.slice(5), ...v }))
       .sort((a, b) => a.day.localeCompare(b.day));
-  }, [calls]);
+  }, [leads]);
 
   const sourceSeries = useMemo(() => {
     return Object.entries(summary.bySource || {})
@@ -280,8 +331,8 @@ export default function CallsPage() {
   return (
     <div className="p-6">
       <AdminPageHeader
-        title="Call Tracking"
-        description="Phone leads by source — tel: clicks, call volume, and attribution"
+        title="Leads &amp; Calls"
+        description="Every lead in one feed — calls, form submissions, tel: clicks, attribution, and ShopMonkey revenue"
       />
 
       {/* Range selector */}
@@ -311,7 +362,7 @@ export default function CallsPage() {
             className="h-8 w-[140px] text-xs"
           />
         </div>
-        <Button size="sm" variant="ghost" onClick={fetchCalls} disabled={loading}>
+        <Button size="sm" variant="ghost" onClick={fetchLeads} disabled={loading}>
           {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
         </Button>
         <Button size="sm" variant="outline" onClick={runSync} disabled={syncing}>
@@ -322,7 +373,17 @@ export default function CallsPage() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 mb-6">
-        <Select value={direction} onValueChange={onFilter(setDirection)}>
+        <Select value={type} onValueChange={onFilter(setType)}>
+          <SelectTrigger className="h-8 w-[120px] text-xs">
+            <SelectValue placeholder="Type" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All leads</SelectItem>
+            <SelectItem value="call">Calls only</SelectItem>
+            <SelectItem value="form">Forms only</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={direction} onValueChange={onFilter(setDirection)} disabled={type === "form"}>
           <SelectTrigger className="h-8 w-[130px] text-xs">
             <SelectValue placeholder="Direction" />
           </SelectTrigger>
@@ -332,7 +393,7 @@ export default function CallsPage() {
             <SelectItem value="Outbound">Outbound</SelectItem>
           </SelectContent>
         </Select>
-        <Select value={status} onValueChange={onFilter(setStatus)}>
+        <Select value={status} onValueChange={onFilter(setStatus)} disabled={type === "form"}>
           <SelectTrigger className="h-8 w-[130px] text-xs">
             <SelectValue placeholder="Result" />
           </SelectTrigger>
@@ -366,7 +427,7 @@ export default function CallsPage() {
           <Input
             value={qInput}
             onChange={(e) => setQInput(e.target.value)}
-            placeholder="Search number or name"
+            placeholder="Search name, phone, email"
             className="h-8 w-[190px] pl-7 text-xs"
           />
         </div>
@@ -378,12 +439,13 @@ export default function CallsPage() {
       </div>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4 mb-6">
         {[
+          { title: "Leads", value: summary.leads ?? 0, icon: Users },
           { title: "Calls", value: summary.calls ?? 0, icon: PhoneCall },
+          { title: "Forms", value: summary.forms ?? 0, icon: FileText },
           { title: "Tel Clicks", value: summary.telClicks ?? 0, icon: MousePointerClick },
           { title: "Missed", value: summary.missed ?? 0, icon: PhoneMissed },
-          { title: "Qualified", value: summary.qualified ?? 0, icon: CheckCircle2 },
           { title: "Converted", value: summary.converted ?? 0, icon: CheckCircle2 },
           { title: "Revenue", value: fmtMoney(summary.revenueCents), icon: DollarSign },
         ].map((s) => (
@@ -407,12 +469,12 @@ export default function CallsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm font-medium">Calls per day</CardTitle>
+            <CardTitle className="text-sm font-medium">Leads per day</CardTitle>
           </CardHeader>
           <CardContent className="h-56">
             {dailySeries.length === 0 ? (
               <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
-                No calls in this range yet
+                No leads in this range yet
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -421,7 +483,8 @@ export default function CallsPage() {
                   <XAxis dataKey="day" fontSize={11} tickLine={false} />
                   <YAxis allowDecimals={false} fontSize={11} tickLine={false} width={24} />
                   <Tooltip />
-                  <Bar dataKey="count" fill="#E03A3A" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="calls" name="Calls" stackId="a" fill="#E03A3A" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="forms" name="Forms" stackId="a" fill="#2563eb" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -430,7 +493,7 @@ export default function CallsPage() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm font-medium">Calls by source</CardTitle>
+            <CardTitle className="text-sm font-medium">Leads by source</CardTitle>
           </CardHeader>
           <CardContent className="h-56">
             {sourceSeries.length === 0 ? (
@@ -452,10 +515,10 @@ export default function CallsPage() {
         </Card>
       </div>
 
-      {/* Call log */}
+      {/* Lead feed */}
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <CardTitle className="text-sm font-medium">Call log</CardTitle>
+          <CardTitle className="text-sm font-medium">Lead feed</CardTitle>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(Number(v)); setPage(1); }}>
               <SelectTrigger className="h-7 w-[80px] text-xs">
@@ -472,9 +535,9 @@ export default function CallsPage() {
             <div className="space-y-2">
               {[...Array(5)].map((_, i) => <Skeleton key={i} className="h-10 w-full" />)}
             </div>
-          ) : calls.length === 0 ? (
+          ) : leads.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">
-              No calls match — adjust the filters or run a sync.
+              No leads match — adjust the filters or run a sync.
             </div>
           ) : (
             <>
@@ -482,78 +545,93 @@ export default function CallsPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8" />
+                    <TableHead>Type</TableHead>
                     <TableHead>Time</TableHead>
-                    <TableHead>Dir</TableHead>
-                    <TableHead>Caller</TableHead>
-                    <TableHead>Duration</TableHead>
-                    <TableHead>Result</TableHead>
+                    <TableHead>Contact</TableHead>
+                    <TableHead>Detail</TableHead>
                     <TableHead>Source</TableHead>
-                    <TableHead>Confidence</TableHead>
                     <TableHead>Campaign</TableHead>
                     <TableHead>Revenue</TableHead>
                     <TableHead>Status</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {calls.map((c) => (
-                    <Fragment key={c.id}>
+                  {leads.map((l) => (
+                    <Fragment key={`${l.kind}-${l.id}`}>
                       <TableRow
                         className="cursor-pointer"
-                        onClick={() => setExpandedId(expandedId === c.id ? null : c.id)}
+                        onClick={() => setExpandedId(expandedId === l.id ? null : l.id)}
                       >
                         <TableCell className="w-8 pr-0">
-                          {expandedId === c.id ? (
+                          {expandedId === l.id ? (
                             <ChevronUp className="h-4 w-4 text-muted-foreground" />
                           ) : (
                             <ChevronDown className="h-4 w-4 text-muted-foreground" />
                           )}
                         </TableCell>
-                        <TableCell className="whitespace-nowrap text-sm">
-                          {new Date(c.startTime).toLocaleString(undefined, {
-                            month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                          })}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {c.direction === "Outbound" ? "Out" : c.direction === "Inbound" ? "In" : "—"}
-                        </TableCell>
-                        <TableCell className="text-sm">
-                          <div>{c.callerName || c.fromNumber || "Unknown"}</div>
-                          {c.callerName && c.fromNumber && (
-                            <div className="text-xs text-muted-foreground">{c.fromNumber}</div>
+                        <TableCell>
+                          {l.kind === "call" ? (
+                            <Badge variant="outline" className="gap-1"><PhoneCall className="h-3 w-3" />Call</Badge>
+                          ) : (
+                            <Badge variant="outline" className="gap-1"><FileText className="h-3 w-3" />Form</Badge>
                           )}
                         </TableCell>
-                        <TableCell className="text-sm">{fmtDuration(c.durationSec)}</TableCell>
-                        <TableCell>
-                          <Badge variant={c.missedCall ? "destructive" : "secondary"}>
-                            {c.result || "—"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline">{sourceLabel(c.attributedSource)}</Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {c.attributionConfidence || "—"}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
-                          {c.matchedClick?.utmCampaign || "—"}
+                        <TableCell className="whitespace-nowrap text-sm">
+                          {fmtDateTime(l.time)}
                         </TableCell>
                         <TableCell className="text-sm">
-                          {c.revenueCents ? fmtMoney(c.revenueCents) : "—"}
+                          {l.kind === "call" ? (
+                            <>
+                              <div>{l.callerName || l.fromNumber || "Unknown"}</div>
+                              {l.callerName && l.fromNumber && (
+                                <div className="text-xs text-muted-foreground">{l.fromNumber}</div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div>{l.name || "—"}</div>
+                              {(l.email || l.phone) && (
+                                <div className="text-xs text-muted-foreground">{l.email || l.phone}</div>
+                              )}
+                            </>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground max-w-[200px]">
+                          {l.kind === "call" ? (
+                            <span>
+                              {l.direction === "Outbound" ? "Out" : "In"} · {fmtDuration(l.durationSec)} · {l.result || "—"}
+                            </span>
+                          ) : (
+                            <span className="line-clamp-2">
+                              {[l.service || FORM_TYPE_LABELS[l.formType] || l.formType, l.preferredDate].filter(Boolean).join(" · ")}
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{sourceLabel(l.attributedSource)}</Badge>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground max-w-[140px] truncate">
+                          {(l.kind === "call" ? l.matchedClick?.utmCampaign : l.utmCampaign) || "—"}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {l.revenueCents ? fmtMoney(l.revenueCents) : "—"}
                         </TableCell>
                         <TableCell className="text-xs">
-                          {c.converted ? (
+                          {l.converted ? (
                             <Badge>Converted</Badge>
-                          ) : c.qualified ? (
+                          ) : l.kind === "call" && l.missedCall ? (
+                            <Badge variant="destructive">Missed</Badge>
+                          ) : l.kind === "call" && l.qualified ? (
                             <span className="text-muted-foreground">Qualified</span>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
                         </TableCell>
                       </TableRow>
-                      {expandedId === c.id && (
+                      {expandedId === l.id && (
                         <TableRow>
-                          <TableCell colSpan={11} className="bg-muted/30">
-                            <JourneyStages call={c} />
+                          <TableCell colSpan={9} className="bg-muted/30">
+                            <JourneyStages lead={l} />
                           </TableCell>
                         </TableRow>
                       )}
@@ -563,7 +641,7 @@ export default function CallsPage() {
               </Table>
               <div className="flex items-center justify-between pt-4">
                 <div className="text-xs text-muted-foreground">
-                  Showing {calls.length ? (page - 1) * pageSize + 1 : 0}–{(page - 1) * pageSize + calls.length} of {total}
+                  Showing {leads.length ? (page - 1) * pageSize + 1 : 0}–{(page - 1) * pageSize + leads.length} of {total}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="outline" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>

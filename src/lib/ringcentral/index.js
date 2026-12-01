@@ -21,7 +21,7 @@
  */
 import { prisma } from "@/lib/prisma";
 import { correlateCalls } from "@/lib/call-tracking/correlate";
-import { stitchCallsToOrders } from "@/lib/shopmonkey";
+import { stitchCallsToOrders, stitchLeadEventsToOrders, refreshConvertedRevenue } from "@/lib/shopmonkey";
 
 const RC_API_BASE = process.env.RINGCENTRAL_API_BASE || "https://platform.ringcentral.com";
 const DEFAULT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000; // first sync pulls 30 days
@@ -189,11 +189,15 @@ async function syncSource(source) {
 
   const correlated = await correlateCalls(source.clientId);
 
-  // ShopMonkey stitch: caller phone -> customer -> order -> converted+revenue.
-  // No-ops when no ShopMonkey creds are configured for the client.
+  // ShopMonkey stitch: caller phone -> customer -> order -> converted+revenue,
+  // then the same for form leads, then a revenue refresh on converted records.
+  // All no-op when no ShopMonkey creds are configured for the client.
   let stitched = null;
   try {
-    stitched = await stitchCallsToOrders(source.clientId);
+    const calls = await stitchCallsToOrders(source.clientId);
+    const leads = await stitchLeadEventsToOrders(source.clientId);
+    const refreshed = await refreshConvertedRevenue(source.clientId);
+    stitched = { calls, leads, refreshed };
   } catch (err) {
     console.error(`[ringcentral] shopmonkey stitch failed for ${source.clientId}:`, err.message);
     stitched = { error: String(err?.message || err).slice(0, 300) };

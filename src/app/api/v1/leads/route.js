@@ -1,0 +1,195 @@
+/**
+ * /api/v1/leads
+ *
+ * GET — unified lead feed for the active client. Merges
+ * wehoware_call_events (phone leads) + wehoware_lead_events (form leads)
+ * into one normalized, time-sorted stream with a shared funnel summary.
+ *
+ * Query params (same as /api/v1/calls plus type):
+ *   from, to     — ISO dates (on call startTime / lead submittedAt)
+ *   limit        — page size (default 50, max 200)
+ *   page         — 1-based page (default 1)
+ *   type         — "call" | "form" (default: both)
+ *   direction    — "Inbound" | "Outbound" (calls only)
+ *   status       — "answered" | "missed" (calls only)
+ *   flag         — "qualified" (calls) | "converted" (both)
+ *   source       — attributedSource; "pending" = unattributed calls, "utm" = any utm:*
+ *   q            — name / phone / email / service / message substring
+ */
+import { NextResponse } from "next/server";
+import { withAuth } from "../../utils/auth-middleware";
+import { prisma } from "@/lib/prisma";
+
+const MAX_LIMIT = 200;
+const FETCH_CAP = 2000; // merge happens in memory — bound the fetch per table
+
+function buildCallWhere(clientId, url, timeFilter) {
+  const where = { clientId };
+  if (Object.keys(timeFilter).length) where.startTime = timeFilter;
+
+  const direction = url.searchParams.get("direction");
+  if (direction === "Inbound" || direction === "Outbound") where.direction = direction;
+
+  const status = url.searchParams.get("status");
+  if (status === "answered") where.missedCall = false;
+  if (status === "missed") where.missedCall = true;
+
+  const flag = url.searchParams.get("flag");
+  if (flag === "qualified") where.qualified = true;
+  if (flag === "converted") where.converted = true;
+
+  const source = url.searchParams.get("source");
+  if (source === "pending") where.attributedSource = null;
+  else if (source === "utm") where.attributedSource = { startsWith: "utm:" };
+  else if (source) where.attributedSource = source;
+
+  const q = (url.searchParams.get("q") || "").trim();
+  if (q) {
+    where.OR = [
+      { fromNumber: { contains: q } },
+      { toNumber: { contains: q } },
+      { callerName: { contains: q } },
+    ];
+  }
+  return where;
+}
+
+function buildLeadWhere(clientId, url, timeFilter) {
+  const where = { clientId };
+  if (Object.keys(timeFilter).length) where.submittedAt = timeFilter;
+
+  const flag = url.searchParams.get("flag");
+  if (flag === "converted") where.converted = true;
+
+  const source = url.searchParams.get("source");
+  if (source === "pending") where.attributedSource = "direct"; // forms always carry a source — "direct" is their equivalent
+  else if (source === "utm") where.attributedSource = { startsWith: "utm:" };
+  else if (source) where.attributedSource = source;
+
+  const q = (url.searchParams.get("q") || "").trim();
+  if (q) {
+    where.OR = [
+      { name: { contains: q } },
+      { email: { contains: q } },
+      { phone: { contains: q } },
+      { service: { contains: q } },
+      { message: { contains: q } },
+    ];
+  }
+  return where;
+}
+
+const CLICK_SELECT = {
+  clickedAt: true, landingPage: true, referrer: true, href: true,
+  gclid: true, utmSource: true, utmMedium: true, utmCampaign: true,
+  utmTerm: true, utmContent: true,
+};
+
+export const GET = withAuth(async (request) => {
+  try {
+    const clientId = request.user.activeClientId || request.user.clientId;
+    if (!clientId) {
+      return NextResponse.json({ error: "No active client" }, { status: 400 });
+    }
+
+    const url = new URL(request.url);
+    const limit = Math.min(MAX_LIMIT, Math.max(1, parseInt(url.searchParams.get("limit") || "50", 10)));
+    const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10));
+    const type = url.searchParams.get("type"); // "call" | "form" | null (both)
+    const from = url.searchParams.get("from") ? new Date(url.searchParams.get("from")) : null;
+    const to = url.searchParams.get("to") ? new Date(url.searchParams.get("to")) : null;
+
+    const timeFilter = {};
+    if (from && !Number.isNaN(from.getTime())) timeFilter.gte = from;
+    if (to && !Number.isNaN(to.getTime())) timeFilter.lte = to;
+
+    const wantCalls = type !== "form";
+    const wantLeads = type !== "call";
+    const callWhere = buildCallWhere(clientId, url, timeFilter);
+    const leadWhere = buildLeadWhere(clientId, url, timeFilter);
+    const clickWhere = { clientId };
+    if (Object.keys(timeFilter).length) clickWhere.clickedAt = timeFilter;
+
+    const take = Math.min(FETCH_CAP, page * limit);
+
+    const [
+      calls, leads, callsTotal, leadsTotal, clicks,
+      missed, qualified, convertedCalls, convertedLeads,
+      revCalls, revLeads, bySourceCalls, bySourceLeads,
+    ] = await Promise.all([
+      wantCalls
+        ? prisma.wehowareCallEvent.findMany({
+            where: callWhere,
+            orderBy: { startTime: "desc" },
+            take,
+            include: { matchedClick: { select: CLICK_SELECT } },
+          })
+        : Promise.resolve([]),
+      wantLeads
+        ? prisma.wehowareLeadEvent.findMany({
+            where: leadWhere,
+            orderBy: { submittedAt: "desc" },
+            take,
+          })
+        : Promise.resolve([]),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: callWhere }) : Promise.resolve(0),
+      wantLeads ? prisma.wehowareLeadEvent.count({ where: leadWhere }) : Promise.resolve(0),
+      prisma.wehowareCallClick.count({ where: clickWhere }),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, missedCall: true } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, qualified: true } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, converted: true } }) : Promise.resolve(0),
+      wantLeads ? prisma.wehowareLeadEvent.count({ where: { ...leadWhere, converted: true } }) : Promise.resolve(0),
+      wantCalls
+        ? prisma.wehowareCallEvent.aggregate({ where: callWhere, _sum: { revenueCents: true } })
+        : Promise.resolve({ _sum: { revenueCents: 0 } }),
+      wantLeads
+        ? prisma.wehowareLeadEvent.aggregate({ where: leadWhere, _sum: { revenueCents: true } })
+        : Promise.resolve({ _sum: { revenueCents: 0 } }),
+      wantCalls
+        ? prisma.wehowareCallEvent.groupBy({ by: ["attributedSource"], where: callWhere, _count: { _all: true } })
+        : Promise.resolve([]),
+      wantLeads
+        ? prisma.wehowareLeadEvent.groupBy({ by: ["attributedSource"], where: leadWhere, _count: { _all: true } })
+        : Promise.resolve([]),
+    ]);
+
+    const items = [
+      ...calls.map((c) => ({ kind: "call", time: c.startTime, ...c })),
+      ...leads.map((l) => ({ kind: "form", time: l.submittedAt, ...l })),
+    ]
+      .sort((a, b) => new Date(b.time) - new Date(a.time))
+      .slice((page - 1) * limit, page * limit);
+
+    const bySource = {};
+    for (const s of [...bySourceCalls, ...bySourceLeads]) {
+      const key = s.attributedSource || "unprocessed";
+      bySource[key] = (bySource[key] || 0) + s._count._all;
+    }
+
+    const total = callsTotal + leadsTotal;
+
+    return NextResponse.json({
+      summary: {
+        leads: total,
+        calls: callsTotal,
+        forms: leadsTotal,
+        telClicks: clicks,
+        missed,
+        qualified,
+        converted: convertedCalls + convertedLeads,
+        revenueCents: (revCalls._sum.revenueCents || 0) + (revLeads._sum.revenueCents || 0),
+        bySource,
+      },
+      leads: items,
+      page,
+      limit,
+      total,
+    });
+  } catch (err) {
+    console.error("[GET /api/v1/leads] error:", err);
+    return NextResponse.json(
+      { error: `Failed to load leads: ${String(err?.message || err).slice(0, 300)}` },
+      { status: 500 }
+    );
+  }
+});

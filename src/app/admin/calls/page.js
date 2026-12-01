@@ -392,107 +392,121 @@ export default function LeadsPage() {
         description="Every lead in one feed — calls, form submissions, tel: clicks, attribution, and ShopMonkey revenue"
       />
 
-      {/* Range selector */}
-      <div className="flex flex-wrap items-center gap-2 mb-3">
-        {RANGE_PRESETS.map((p) => (
-          <Button
-            key={p.days}
-            size="sm"
-            variant={!customRange && days === p.days ? "default" : "outline"}
-            onClick={() => { setDays(p.days); setCustomFrom(""); setCustomTo(""); setPage(1); }}
-          >
-            {p.label}
-          </Button>
-        ))}
-        <div className="flex items-center gap-1.5 ml-1">
-          <Input
-            type="date"
-            value={customFrom}
-            onChange={(e) => { setCustomFrom(e.target.value); setPage(1); }}
-            className="h-8 w-[140px] text-xs"
-          />
-          <span className="text-xs text-muted-foreground">to</span>
-          <Input
-            type="date"
-            value={customTo}
-            onChange={(e) => { setCustomTo(e.target.value); setPage(1); }}
-            className="h-8 w-[140px] text-xs"
-          />
+      {/* Toolbar */}
+      <div className="mb-6 space-y-2">
+        {/* Row 1 — range presets, custom range, actions */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-lg border bg-muted/40 p-0.5">
+            {RANGE_PRESETS.map((p) => {
+              const active = !customRange && days === p.days;
+              return (
+                <button
+                  key={p.days}
+                  type="button"
+                  onClick={() => { setDays(p.days); setCustomFrom(""); setCustomTo(""); setPage(1); }}
+                  className={`h-7 px-3 rounded-md text-xs transition-all ${
+                    active
+                      ? "bg-background text-foreground font-medium shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className={`inline-flex items-center gap-1 rounded-lg border h-8 px-1.5 transition-colors ${customRange ? "border-primary/50 bg-primary/5" : "bg-background"}`}>
+            <Input
+              type="date"
+              value={customFrom}
+              onChange={(e) => { setCustomFrom(e.target.value); setPage(1); }}
+              className="h-6 w-[118px] border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+            />
+            <span className="text-xs text-muted-foreground">→</span>
+            <Input
+              type="date"
+              value={customTo}
+              onChange={(e) => { setCustomTo(e.target.value); setPage(1); }}
+              className="h-6 w-[118px] border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+            />
+          </div>
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={fetchLeads} disabled={loading} title="Refresh">
+              {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+            </Button>
+            <Button size="sm" variant="outline" className="h-8" onClick={runSync} disabled={syncing}>
+              {syncing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <PhoneCall className="h-4 w-4 mr-2" />}
+              {syncing ? "Syncing…" : "Sync now"}
+            </Button>
+          </div>
         </div>
-        <Button size="sm" variant="ghost" onClick={fetchLeads} disabled={loading}>
-          {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-        </Button>
-        <Button size="sm" variant="outline" onClick={runSync} disabled={syncing}>
-          {syncing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <PhoneCall className="h-4 w-4 mr-2" />}
-          {syncing ? "Syncing…" : "Sync now"}
-        </Button>
-      </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-2 mb-6">
-        <Select value={type} onValueChange={onFilter(setType)}>
-          <SelectTrigger className="h-8 w-[120px] text-xs">
-            <SelectValue placeholder="Type" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All leads</SelectItem>
-            <SelectItem value="call">Calls only</SelectItem>
-            <SelectItem value="form">Forms only</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={direction} onValueChange={onFilter(setDirection)} disabled={type === "form"}>
-          <SelectTrigger className="h-8 w-[130px] text-xs">
-            <SelectValue placeholder="Direction" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All directions</SelectItem>
-            <SelectItem value="Inbound">Inbound</SelectItem>
-            <SelectItem value="Outbound">Outbound</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={status} onValueChange={onFilter(setStatus)} disabled={type === "form"}>
-          <SelectTrigger className="h-8 w-[130px] text-xs">
-            <SelectValue placeholder="Result" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All results</SelectItem>
-            <SelectItem value="answered">Answered</SelectItem>
-            <SelectItem value="missed">Missed</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={source} onValueChange={onFilter(setSource)}>
-          <SelectTrigger className="h-8 w-[160px] text-xs">
-            <SelectValue placeholder="Source" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All sources</SelectItem>
-            {SOURCE_OPTIONS.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={flag} onValueChange={onFilter(setFlag)}>
-          <SelectTrigger className="h-8 w-[130px] text-xs">
-            <SelectValue placeholder="Stage" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All stages</SelectItem>
-            <SelectItem value="qualified">Qualified</SelectItem>
-            <SelectItem value="converted">Converted</SelectItem>
-          </SelectContent>
-        </Select>
-        <div className="relative">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            value={qInput}
-            onChange={(e) => setQInput(e.target.value)}
-            placeholder="Search name, phone, email"
-            className="h-8 w-[190px] pl-7 text-xs"
-          />
+        {/* Row 2 — filters + search */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={type} onValueChange={onFilter(setType)}>
+            <SelectTrigger className="h-8 w-[115px] text-xs bg-background">
+              <SelectValue placeholder="Type" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All leads</SelectItem>
+              <SelectItem value="call">Calls only</SelectItem>
+              <SelectItem value="form">Forms only</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={direction} onValueChange={onFilter(setDirection)} disabled={type === "form"}>
+            <SelectTrigger className="h-8 w-[120px] text-xs bg-background">
+              <SelectValue placeholder="Direction" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All directions</SelectItem>
+              <SelectItem value="Inbound">Inbound</SelectItem>
+              <SelectItem value="Outbound">Outbound</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={status} onValueChange={onFilter(setStatus)} disabled={type === "form"}>
+            <SelectTrigger className="h-8 w-[115px] text-xs bg-background">
+              <SelectValue placeholder="Result" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All results</SelectItem>
+              <SelectItem value="answered">Answered</SelectItem>
+              <SelectItem value="missed">Missed</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={source} onValueChange={onFilter(setSource)}>
+            <SelectTrigger className="h-8 w-[150px] text-xs bg-background">
+              <SelectValue placeholder="Source" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All sources</SelectItem>
+              {SOURCE_OPTIONS.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={flag} onValueChange={onFilter(setFlag)}>
+            <SelectTrigger className="h-8 w-[115px] text-xs bg-background">
+              <SelectValue placeholder="Stage" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All stages</SelectItem>
+              <SelectItem value="qualified">Qualified</SelectItem>
+              <SelectItem value="converted">Converted</SelectItem>
+            </SelectContent>
+          </Select>
+          <div className="relative flex-1 min-w-[170px] max-w-[300px]">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+            <Input
+              value={qInput}
+              onChange={(e) => setQInput(e.target.value)}
+              placeholder="Search name, phone, email"
+              className="h-8 pl-8 text-xs bg-background"
+            />
+          </div>
+          {hasFilters && (
+            <Button size="sm" variant="ghost" onClick={clearFilters} className="h-8 text-xs text-muted-foreground hover:text-foreground">
+              <X className="h-3.5 w-3.5 mr-1" /> Clear
+            </Button>
+          )}
         </div>
-        {hasFilters && (
-          <Button size="sm" variant="ghost" onClick={clearFilters} className="h-8 text-xs">
-            <X className="h-3.5 w-3.5 mr-1" /> Clear
-          </Button>
-        )}
       </div>
 
       {/* Summary cards */}

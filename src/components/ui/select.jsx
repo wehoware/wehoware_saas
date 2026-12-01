@@ -2,6 +2,7 @@
 import React from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { ChevronDown, Check, ChevronUp, ChevronDown as ScrollDown } from "lucide-react";
+import { cn } from "@/lib/utils";
 
 const EMPTY_SENTINEL = "__EMPTY__";
 
@@ -109,7 +110,10 @@ const SelectValue = SelectPrimitive.Value;
 const SelectTrigger = React.forwardRef(({ className, children, ...props }, ref) => (
   <SelectPrimitive.Trigger
     ref={ref}
-    className={`flex h-9 w-full items-center justify-between whitespace-nowrap rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors hover:border-foreground/30 placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1 ${className || ''}`}
+    className={cn(
+      "flex h-9 w-full items-center justify-between whitespace-nowrap rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors hover:border-foreground/30 placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1",
+      className
+    )}
     {...props}
   >
     {children}

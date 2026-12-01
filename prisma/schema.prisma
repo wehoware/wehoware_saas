@@ -3002,6 +3002,9 @@ model WehowareCallEvent {
   converted             Boolean  @default(false)
   conversionNote        String?  @map("conversion_note") @db.VarChar(500)
   revenueCents          Int?     @map("revenue_cents")
+  convertedAt           DateTime? @map("converted_at")
+  shopmonkeyOrderId     String?  @map("shopmonkey_order_id") @db.VarChar(64)
+  shopmonkeyCustomerId  String?  @map("shopmonkey_customer_id") @db.VarChar(64)
   rawPayload            Json?    @map("raw_payload") @db.Json
   createdAt             DateTime @default(now()) @map("created_at")
   updatedAt             DateTime @updatedAt @map("updated_at")

@@ -21,6 +21,7 @@
  */
 import { prisma } from "@/lib/prisma";
 import { correlateCalls } from "@/lib/call-tracking/correlate";
+import { stitchCallsToOrders } from "@/lib/shopmonkey";
 
 const RC_API_BASE = process.env.RINGCENTRAL_API_BASE || "https://platform.ringcentral.com";
 const DEFAULT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000; // first sync pulls 30 days
@@ -188,6 +189,16 @@ async function syncSource(source) {
 
   const correlated = await correlateCalls(source.clientId);
 
+  // ShopMonkey stitch: caller phone -> customer -> order -> converted+revenue.
+  // No-ops when no ShopMonkey creds are configured for the client.
+  let stitched = null;
+  try {
+    stitched = await stitchCallsToOrders(source.clientId);
+  } catch (err) {
+    console.error(`[ringcentral] shopmonkey stitch failed for ${source.clientId}:`, err.message);
+    stitched = { error: String(err?.message || err).slice(0, 300) };
+  }
+
   if (source.kind === "integration" && source.id) {
     await prisma.wehowareIntegration.update({
       where: { id: source.id },
@@ -195,7 +206,7 @@ async function syncSource(source) {
     });
   }
 
-  return { fetched: records.length, upserted, correlated };
+  return { fetched: records.length, upserted, correlated, stitched };
 }
 
 async function readConfig(integrationId) {

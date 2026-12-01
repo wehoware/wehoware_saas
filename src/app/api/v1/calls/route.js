@@ -74,7 +74,22 @@ export const GET = withAuth(async (request) => {
         orderBy: { startTime: "desc" },
         take: limit,
         skip: (page - 1) * limit,
-        include: { matchedClick: { select: { landingPage: true, utmCampaign: true, utmTerm: true } } },
+        include: {
+          matchedClick: {
+            select: {
+              clickedAt: true,
+              landingPage: true,
+              referrer: true,
+              href: true,
+              gclid: true,
+              utmSource: true,
+              utmMedium: true,
+              utmCampaign: true,
+              utmTerm: true,
+              utmContent: true,
+            },
+          },
+        },
       }),
       prisma.wehowareCallEvent.count({ where: callWhere }),
       prisma.wehowareCallClick.count({ where: clickWhere }),

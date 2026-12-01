@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
 import { useAuth } from "@/contexts/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -32,8 +32,11 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Search,
   X,
+  ArrowRight,
 } from "lucide-react";
 import {
   BarChart,
@@ -95,6 +98,67 @@ function fmtMoney(cents) {
   return `$${(cents / 100).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
+function fmtDateTime(d) {
+  if (!d) return "—";
+  return new Date(d).toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+}
+
+// Expanded journey panel: click -> call -> ShopMonkey order.
+function JourneyStages({ call }) {
+  const click = call.matchedClick;
+  const stage = "flex-1 min-w-[200px] rounded-md border bg-background p-3";
+  const label = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-1.5";
+  const kv = "text-xs text-muted-foreground leading-relaxed";
+  return (
+    <div className="flex flex-col md:flex-row items-stretch gap-3 py-1">
+      <div className={stage}>
+        <div className={label}>1 · Website click</div>
+        {click ? (
+          <div className={kv}>
+            <div>{fmtDateTime(click.clickedAt)}</div>
+            {click.utmCampaign && <div>Campaign: <span className="text-foreground">{click.utmCampaign}</span></div>}
+            {(click.utmSource || click.utmMedium) && (
+              <div>Source: {[click.utmSource, click.utmMedium].filter(Boolean).join(" / ")}</div>
+            )}
+            {click.utmTerm && <div>Keyword: {click.utmTerm}</div>}
+            {click.gclid && <div>gclid: present</div>}
+            {click.landingPage && <div className="truncate">Landing: {click.landingPage}</div>}
+            {click.referrer && <div className="truncate">Referrer: {click.referrer}</div>}
+          </div>
+        ) : (
+          <div className={kv}>No web click — caller likely came from Google Business Profile, maps, or offline.</div>
+        )}
+      </div>
+      <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
+      <div className={stage}>
+        <div className={label}>2 · Call</div>
+        <div className={kv}>
+          <div>{fmtDateTime(call.startTime)} — {call.direction || "call"} {call.direction === "Inbound" ? "from" : "to"} <span className="text-foreground">{call.direction === "Inbound" ? (call.fromNumber || "?") : (call.toNumber || "?")}</span></div>
+          <div>Duration: {fmtDuration(call.durationSec)} · Result: {call.result || "—"}</div>
+          {call.recordingUrl && (
+            <div><a href={call.recordingUrl} target="_blank" rel="noreferrer" className="underline">Recording</a></div>
+          )}
+        </div>
+      </div>
+      <div className="hidden md:flex items-center text-muted-foreground"><ArrowRight className="h-4 w-4" /></div>
+      <div className={stage}>
+        <div className={label}>3 · ShopMonkey order</div>
+        {call.converted ? (
+          <div className={kv}>
+            <div className="text-foreground font-medium">{call.conversionNote || "Order linked"}</div>
+            {call.convertedAt && <div>Created: {fmtDateTime(call.convertedAt)}</div>}
+            {call.revenueCents != null && <div>Revenue: <span className="text-foreground font-medium">{fmtMoney(call.revenueCents)}</span></div>}
+          </div>
+        ) : (
+          <div className={kv}>No order linked yet — the stitch matches on the next sync once an order exists for this caller.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function CallsPage() {
   const { activeClient, isLoading: authLoading } = useAuth();
   const [days, setDays] = useState(30);
@@ -111,6 +175,7 @@ export default function CallsPage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [expandedId, setExpandedId] = useState(null);
 
   const customRange = Boolean(customFrom && customTo);
 
@@ -170,7 +235,9 @@ export default function CallsPage() {
       } else if (r?.ok === false) {
         toast.error(r.error || "Sync failed");
       } else {
-        toast.success(`Sync done: ${r?.upserted ?? 0} calls imported, ${r?.correlated?.attributed ?? 0} attributed`);
+        toast.success(
+          `Sync done: ${r?.upserted ?? 0} calls imported, ${r?.correlated?.attributed ?? 0} attributed, ${r?.stitched?.converted ?? 0} converted`
+        );
       }
       fetchCalls();
     } catch (err) {
@@ -414,6 +481,7 @@ export default function CallsPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="w-8" />
                     <TableHead>Time</TableHead>
                     <TableHead>Dir</TableHead>
                     <TableHead>Caller</TableHead>
@@ -422,51 +490,74 @@ export default function CallsPage() {
                     <TableHead>Source</TableHead>
                     <TableHead>Confidence</TableHead>
                     <TableHead>Campaign</TableHead>
+                    <TableHead>Revenue</TableHead>
                     <TableHead>Status</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {calls.map((c) => (
-                    <TableRow key={c.id}>
-                      <TableCell className="whitespace-nowrap text-sm">
-                        {new Date(c.startTime).toLocaleString(undefined, {
-                          month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-                        })}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {c.direction === "Outbound" ? "Out" : c.direction === "Inbound" ? "In" : "—"}
-                      </TableCell>
-                      <TableCell className="text-sm">
-                        <div>{c.callerName || c.fromNumber || "Unknown"}</div>
-                        {c.callerName && c.fromNumber && (
-                          <div className="text-xs text-muted-foreground">{c.fromNumber}</div>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-sm">{fmtDuration(c.durationSec)}</TableCell>
-                      <TableCell>
-                        <Badge variant={c.missedCall ? "destructive" : "secondary"}>
-                          {c.result || "—"}
-                        </Badge>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline">{sourceLabel(c.attributedSource)}</Badge>
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        {c.attributionConfidence || "—"}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
-                        {c.matchedClick?.utmCampaign || "—"}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        {c.converted ? (
-                          <Badge>Converted</Badge>
-                        ) : c.qualified ? (
-                          <span className="text-muted-foreground">Qualified</span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                    </TableRow>
+                    <Fragment key={c.id}>
+                      <TableRow
+                        className="cursor-pointer"
+                        onClick={() => setExpandedId(expandedId === c.id ? null : c.id)}
+                      >
+                        <TableCell className="w-8 pr-0">
+                          {expandedId === c.id ? (
+                            <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-sm">
+                          {new Date(c.startTime).toLocaleString(undefined, {
+                            month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+                          })}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {c.direction === "Outbound" ? "Out" : c.direction === "Inbound" ? "In" : "—"}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          <div>{c.callerName || c.fromNumber || "Unknown"}</div>
+                          {c.callerName && c.fromNumber && (
+                            <div className="text-xs text-muted-foreground">{c.fromNumber}</div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-sm">{fmtDuration(c.durationSec)}</TableCell>
+                        <TableCell>
+                          <Badge variant={c.missedCall ? "destructive" : "secondary"}>
+                            {c.result || "—"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{sourceLabel(c.attributedSource)}</Badge>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {c.attributionConfidence || "—"}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
+                          {c.matchedClick?.utmCampaign || "—"}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          {c.revenueCents ? fmtMoney(c.revenueCents) : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {c.converted ? (
+                            <Badge>Converted</Badge>
+                          ) : c.qualified ? (
+                            <span className="text-muted-foreground">Qualified</span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                      {expandedId === c.id && (
+                        <TableRow>
+                          <TableCell colSpan={11} className="bg-muted/30">
+                            <JourneyStages call={c} />
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </Fragment>
                   ))}
                 </TableBody>
               </Table>

@@ -14,7 +14,7 @@ import { sendEmail } from "@/lib/email/ses.js";
  * Find all admin/employee profiles for a client who should receive
  * appointment notifications. Returns array of { id, email, firstName, lastName }.
  */
-async function getClientNotifyUsers(clientId) {
+export async function getClientNotifyUsers(clientId) {
   // Primary: managers (highest ClientRole)
   const managers = await prisma.wehowareUserClient.findMany({
     where: {

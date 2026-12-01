@@ -21,7 +21,9 @@
  */
 import { prisma } from "@/lib/prisma";
 import { correlateCalls } from "@/lib/call-tracking/correlate";
+import { matchCallbackTimes } from "@/lib/call-tracking/callbacks";
 import { stitchCallsToOrders, stitchLeadEventsToOrders, refreshConvertedRevenue } from "@/lib/shopmonkey";
+import { getClientNotifyUsers } from "@/lib/appointment-notifications";
 
 const RC_API_BASE = process.env.RINGCENTRAL_API_BASE || "https://platform.ringcentral.com";
 const DEFAULT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000; // first sync pulls 30 days
@@ -170,6 +172,15 @@ async function syncSource(source) {
 
   const records = await fetchCallLog(token, { dateFrom, dateTo, scope: source.callLogScope });
 
+  // Snapshot which externalIds already exist so we can tell newly-ingested
+  // calls from updates — missed-call alerts only fire for genuinely new calls.
+  const existing = await prisma.wehowareCallEvent.findMany({
+    where: { clientId: source.clientId, externalId: { in: records.map((r) => String(r.id)).filter(Boolean) } },
+    select: { externalId: true },
+  });
+  const existingIds = new Set(existing.map((e) => e.externalId));
+  const newMissedCalls = [];
+
   let upserted = 0;
   for (const rec of records) {
     if (!rec.id) continue;
@@ -185,6 +196,9 @@ async function syncSource(source) {
       update: { ...mapped, integrationId: source.id },
     });
     upserted += 1;
+    if (!existingIds.has(mapped.externalId) && mapped.direction === "Inbound" && mapped.missedCall) {
+      newMissedCalls.push(mapped);
+    }
   }
 
   const correlated = await correlateCalls(source.clientId);
@@ -203,6 +217,45 @@ async function syncSource(source) {
     stitched = { error: String(err?.message || err).slice(0, 300) };
   }
 
+  // Speed-to-lead: first outbound call after each form submission.
+  let callbacks = null;
+  try {
+    callbacks = await matchCallbackTimes(source.clientId);
+  } catch (err) {
+    console.error(`[ringcentral] callback match failed for ${source.clientId}:`, err.message);
+    callbacks = { error: String(err?.message || err).slice(0, 300) };
+  }
+
+  // Missed-call alerts — only genuinely new calls (not upsert-refreshes) and
+  // only from the last 24h, so the 30-day backfill can't flood the bell.
+  let notified = 0;
+  const recentMissed = newMissedCalls.filter(
+    (c) => c.startTime && c.startTime.getTime() >= Date.now() - 24 * 60 * 60 * 1000
+  );
+  if (recentMissed.length) {
+    try {
+      const users = await getClientNotifyUsers(source.clientId);
+      if (users.length) {
+        const result = await prisma.wehowareNotification.createMany({
+          data: users.flatMap((u) =>
+            recentMissed.map((c) => ({
+              clientId: source.clientId,
+              userId: u.id,
+              type: "call.missed",
+              title: `Missed call from ${c.callerName || c.fromNumber || "unknown caller"}`,
+              message: `${c.fromNumber || "Unknown number"} • ${c.result || "missed"} • ${c.startTime.toLocaleString("en-CA")}`,
+              link: "/admin/calls",
+              metadata: { externalId: c.externalId, fromNumber: c.fromNumber },
+            }))
+          ),
+        });
+        notified = result.count;
+      }
+    } catch (err) {
+      console.error(`[ringcentral] missed-call notify failed for ${source.clientId}:`, err.message);
+    }
+  }
+
   if (source.kind === "integration" && source.id) {
     await prisma.wehowareIntegration.update({
       where: { id: source.id },
@@ -210,7 +263,7 @@ async function syncSource(source) {
     });
   }
 
-  return { fetched: records.length, upserted, correlated, stitched };
+  return { fetched: records.length, upserted, correlated, stitched, callbacks, notified };
 }
 
 async function readConfig(integrationId) {

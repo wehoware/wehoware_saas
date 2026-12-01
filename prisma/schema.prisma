@@ -3006,6 +3006,8 @@ model WehowareCallEvent {
   convertedAt           DateTime? @map("converted_at")
   shopmonkeyOrderId     String?  @map("shopmonkey_order_id") @db.VarChar(64)
   shopmonkeyCustomerId  String?  @map("shopmonkey_customer_id") @db.VarChar(64)
+  orderStatus           String?  @map("order_status") @db.VarChar(50)
+  orderPaidAt           DateTime? @map("order_paid_at")
   rawPayload            Json?    @map("raw_payload") @db.Json
   createdAt             DateTime @default(now()) @map("created_at")
   updatedAt             DateTime @updatedAt @map("updated_at")
@@ -3059,6 +3061,10 @@ model WehowareLeadEvent {
   conversionNote String?   @map("conversion_note") @db.VarChar(500)
   shopmonkeyOrderId    String? @map("shopmonkey_order_id") @db.VarChar(64)
   shopmonkeyCustomerId String? @map("shopmonkey_customer_id") @db.VarChar(64)
+  orderStatus    String?   @map("order_status") @db.VarChar(50)
+  orderPaidAt    DateTime? @map("order_paid_at")
+  callbackAt     DateTime? @map("callback_at")
+  callbackDurationSec Int? @map("callback_duration_sec")
   crmContactId   String?   @map("crm_contact_id") @db.VarChar(36)
   rawPayload     Json?     @map("raw_payload") @db.Json
   createdAt      DateTime  @default(now()) @map("created_at")

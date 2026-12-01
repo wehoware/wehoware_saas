@@ -115,7 +115,7 @@ export const GET = withAuth(async (request) => {
     const [
       calls, leads, callsTotal, leadsTotal, clicks,
       missed, qualified, convertedCalls, convertedLeads,
-      revCalls, revLeads, bySourceCalls, bySourceLeads,
+      revCalls, revLeads, paidCalls, paidLeads, bySourceCalls, bySourceLeads,
     ] = await Promise.all([
       wantCalls
         ? prisma.wehowareCallEvent.findMany({
@@ -146,6 +146,12 @@ export const GET = withAuth(async (request) => {
         ? prisma.wehowareLeadEvent.aggregate({ where: leadWhere, _sum: { revenueCents: true } })
         : Promise.resolve({ _sum: { revenueCents: 0 } }),
       wantCalls
+        ? prisma.wehowareCallEvent.aggregate({ where: { ...callWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
+        : Promise.resolve({ _sum: { revenueCents: 0 } }),
+      wantLeads
+        ? prisma.wehowareLeadEvent.aggregate({ where: { ...leadWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
+        : Promise.resolve({ _sum: { revenueCents: 0 } }),
+      wantCalls
         ? prisma.wehowareCallEvent.groupBy({ by: ["attributedSource"], where: callWhere, _count: { _all: true } })
         : Promise.resolve([]),
       wantLeads
@@ -167,6 +173,8 @@ export const GET = withAuth(async (request) => {
     }
 
     const total = callsTotal + leadsTotal;
+    const revenueCents = (revCalls._sum.revenueCents || 0) + (revLeads._sum.revenueCents || 0);
+    const collectedCents = (paidCalls._sum.revenueCents || 0) + (paidLeads._sum.revenueCents || 0);
 
     return NextResponse.json({
       summary: {
@@ -177,7 +185,9 @@ export const GET = withAuth(async (request) => {
         missed,
         qualified,
         converted: convertedCalls + convertedLeads,
-        revenueCents: (revCalls._sum.revenueCents || 0) + (revLeads._sum.revenueCents || 0),
+        revenueCents,
+        collectedCents,
+        pipelineCents: Math.max(0, revenueCents - collectedCents),
         bySource,
       },
       leads: items,

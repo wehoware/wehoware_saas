@@ -39,6 +39,8 @@ import {
   ArrowRight,
   Users,
   FileText,
+  Download,
+  Banknote,
 } from "lucide-react";
 import {
   BarChart,
@@ -114,6 +116,15 @@ function fmtDateTime(d) {
   });
 }
 
+// "12 min" / "1h 5m" — gap between lead submit and first callback
+function fmtCallbackDelta(submittedAt, callbackAt) {
+  if (!submittedAt || !callbackAt) return null;
+  const mins = Math.round((new Date(callbackAt) - new Date(submittedAt)) / 60000);
+  if (mins < 0) return null;
+  if (mins < 60) return `${mins} min`;
+  return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+}
+
 // Expanded journey panel — adapts to lead kind.
 // Call:  web click -> call -> ShopMonkey order
 // Form:  ad/visit context -> form submission -> ShopMonkey order
@@ -172,6 +183,12 @@ function JourneyStages({ lead }) {
       {lead.preferredDate && <div>Preferred: {lead.preferredDate}</div>}
       {lead.vehicleSummary && <div>Vehicle: {lead.vehicleSummary}</div>}
       {lead.message && <div className="line-clamp-3">Message: {lead.message}</div>}
+      {lead.callbackAt && (
+        <div className="text-emerald-600 dark:text-emerald-400">
+          Called back in {fmtCallbackDelta(lead.submittedAt, lead.callbackAt)}
+          {lead.callbackDurationSec != null && ` · ${fmtDuration(lead.callbackDurationSec)}`}
+        </div>
+      )}
     </div>
   );
 
@@ -179,7 +196,13 @@ function JourneyStages({ lead }) {
     <div className={kv}>
       <div className="text-foreground font-medium">{lead.conversionNote || "Order linked"}</div>
       {lead.convertedAt && <div>Created: {fmtDateTime(lead.convertedAt)}</div>}
-      {lead.revenueCents != null && <div>Revenue: <span className="text-foreground font-medium">{fmtMoney(lead.revenueCents)}</span></div>}
+      {lead.orderPaidAt && <div className="text-emerald-600 dark:text-emerald-400">Paid: {fmtDateTime(lead.orderPaidAt)}</div>}
+      {lead.revenueCents != null && (
+        <div>
+          Revenue: <span className="text-foreground font-medium">{fmtMoney(lead.revenueCents)}</span>
+          {!lead.orderPaidAt && <span> · pipeline</span>}
+        </div>
+      )}
     </div>
   ) : (
     <div className={kv}>No order linked yet — the stitch matches on the next sync once an order exists for this contact.</div>
@@ -270,6 +293,40 @@ export default function LeadsPage() {
   useEffect(() => {
     if (!authLoading && activeClient) fetchLeads();
   }, [authLoading, activeClient, fetchLeads]);
+
+  // Export the currently loaded feed view as CSV (respects active filters).
+  const exportCsv = () => {
+    const rows = data?.leads || [];
+    if (!rows.length) return;
+    const esc = (v) => {
+      const s = v == null ? "" : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = ["type", "time", "name", "phone", "email", "service", "source", "campaign", "result", "duration_sec", "converted", "order_status", "revenue"];
+    const lines = rows.map((l) =>
+      [
+        l.kind,
+        l.kind === "call" ? l.startTime : l.submittedAt,
+        l.callerName || l.name || "",
+        l.direction === "Inbound" ? l.fromNumber : l.toNumber || l.phone || "",
+        l.email || "",
+        l.service || "",
+        l.attributedSource || "",
+        l.utmCampaign || l.matchedClick?.utmCampaign || "",
+        l.kind === "call" ? l.result || "" : FORM_TYPE_LABELS[l.formType] || l.formType || "",
+        l.durationSec ?? "",
+        l.converted ? "yes" : "no",
+        l.orderStatus || "",
+        l.revenueCents != null ? (l.revenueCents / 100).toFixed(2) : "",
+      ].map(esc).join(",")
+    );
+    const blob = new Blob([[header.join(","), ...lines].join("\n")], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `leads-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   const runSync = useCallback(async () => {
     setSyncing(true);
@@ -439,7 +496,7 @@ export default function LeadsPage() {
       </div>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-4 mb-6">
         {[
           { title: "Leads", value: summary.leads ?? 0, icon: Users },
           { title: "Calls", value: summary.calls ?? 0, icon: PhoneCall },
@@ -447,7 +504,8 @@ export default function LeadsPage() {
           { title: "Tel Clicks", value: summary.telClicks ?? 0, icon: MousePointerClick },
           { title: "Missed", value: summary.missed ?? 0, icon: PhoneMissed },
           { title: "Converted", value: summary.converted ?? 0, icon: CheckCircle2 },
-          { title: "Revenue", value: fmtMoney(summary.revenueCents), icon: DollarSign },
+          { title: "Collected", value: fmtMoney(summary.collectedCents), icon: Banknote },
+          { title: "Pipeline", value: fmtMoney(summary.pipelineCents), icon: DollarSign },
         ].map((s) => (
           <Card key={s.title}>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -520,6 +578,9 @@ export default function LeadsPage() {
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="text-sm font-medium">Lead feed</CardTitle>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={exportCsv} disabled={!data?.leads?.length}>
+              <Download className="h-3.5 w-3.5 mr-1" /> CSV
+            </Button>
             <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(Number(v)); setPage(1); }}>
               <SelectTrigger className="h-7 w-[80px] text-xs">
                 <SelectValue />

@@ -86,6 +86,9 @@ frontend:
           SHOPMONKEY_LOCATION_ID=${SHOPMONKEY_LOCATION_ID}
           SHOPMONKEY_WEHOWARE_CLIENT_ID=${SHOPMONKEY_WEHOWARE_CLIENT_ID}
           IP_HASH_SALT=${IP_HASH_SALT}
+          OFFLINE_CONV_EXPORT_TOKEN=${OFFLINE_CONV_EXPORT_TOKEN}
+          OFFLINE_CONV_NAME=${OFFLINE_CONV_NAME}
+          OFFLINE_CONV_CURRENCY=${OFFLINE_CONV_CURRENCY}
           ENVEOF
         # Copy .env.production into .next/ so it's included in the deploy artifact
         - cp .env.production .next/.env.production

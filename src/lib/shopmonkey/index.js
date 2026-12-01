@@ -73,11 +73,25 @@ async function findCustomerByPhone(apiKey, digits) {
 }
 
 async function listOrdersForCustomer(apiKey, customerId) {
-  const orders = await smGet(apiKey, `/order?customerId=${encodeURIComponent(customerId)}&limit=100`);
-  if (!Array.isArray(orders)) return [];
-  return orders
+  // Page through the full history — heavy customers exceed the 100-row cap.
+  const all = [];
+  for (let offset = 0; offset <= 400; offset += 100) {
+    const page = await smGet(apiKey, `/order?customerId=${encodeURIComponent(customerId)}&limit=100&offset=${offset}`);
+    if (!Array.isArray(page) || page.length === 0) break;
+    all.push(...page);
+    if (page.length < 100) break;
+  }
+  return all
     .filter((o) => !o.deleted && o.createdDate)
     .sort((a, b) => new Date(a.createdDate) - new Date(b.createdDate));
+}
+
+// Revenue honesty: collected = fully paid (or invoiced+paid), else pipeline.
+function orderPaidAt(order) {
+  if (order.fullyPaidDate) return new Date(order.fullyPaidDate);
+  if (order.paid && order.invoicedDate) return new Date(order.invoicedDate);
+  if (order.paid) return new Date(order.updatedDate || order.createdDate);
+  return null;
 }
 
 // Customer lookup by email — ShopMonkey's dedicated search endpoint.
@@ -182,6 +196,8 @@ export async function stitchCallsToOrders(clientId) {
             revenueCents: order.totalCostCents ?? null,
             shopmonkeyOrderId: String(order.id),
             shopmonkeyCustomerId: String(customer.id),
+            orderStatus: order.status || null,
+            orderPaidAt: orderPaidAt(order),
             conversionNote: `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`,
           },
         });
@@ -263,6 +279,8 @@ export async function stitchLeadEventsToOrders(clientId) {
             revenueCents: order.totalCostCents ?? null,
             shopmonkeyOrderId: String(order.id),
             shopmonkeyCustomerId: String(customer.id),
+            orderStatus: order.status || null,
+            orderPaidAt: orderPaidAt(order),
             conversionNote: `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`,
           },
         });
@@ -292,13 +310,13 @@ export async function refreshConvertedRevenue(clientId) {
       where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
       orderBy: { convertedAt: "desc" },
       take: 200,
-      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true },
+      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true, orderPaidAt: true },
     }),
     prisma.wehowareLeadEvent.findMany({
       where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
       orderBy: { convertedAt: "desc" },
       take: 200,
-      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true },
+      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true, orderPaidAt: true },
     }),
   ]);
 
@@ -325,10 +343,13 @@ export async function refreshConvertedRevenue(clientId) {
         const order = byId.get(rec.shopmonkeyOrderId);
         if (!order) continue;
         const note = `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`;
-        if (order.totalCostCents === rec.revenueCents && note === rec.conversionNote) continue;
+        const paidAt = orderPaidAt(order);
+        if (order.totalCostCents === rec.revenueCents && note === rec.conversionNote && paidAt === rec.orderPaidAt) continue;
         const data = {
           revenueCents: order.totalCostCents ?? rec.revenueCents,
           conversionNote: note,
+          orderStatus: order.status || null,
+          orderPaidAt: paidAt,
         };
         if (rec.model === "call") {
           await prisma.wehowareCallEvent.update({ where: { id: rec.id }, data });

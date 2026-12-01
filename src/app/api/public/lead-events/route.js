@@ -74,6 +74,25 @@ export async function POST(request) {
       return NextResponse.json({ error: "email or phone required" }, { status: 400, headers: corsHeaders() });
     }
 
+    // Dedupe: same email-or-phone within 2 minutes is a double-submit
+    // (retry, double-click), not a new lead — return the existing row.
+    const dupeWhere = {
+      clientId: client.id,
+      submittedAt: { gte: new Date(submittedAt.getTime() - 2 * 60 * 1000) },
+      OR: [
+        ...(body.email ? [{ email: body.email }] : []),
+        ...(body.phone ? [{ phone: body.phone }] : []),
+      ],
+    };
+    const existing = await prisma.wehowareLeadEvent.findFirst({
+      where: dupeWhere,
+      orderBy: { submittedAt: "desc" },
+      select: { id: true },
+    });
+    if (existing) {
+      return NextResponse.json({ ok: true, id: existing.id, deduped: true }, { headers: corsHeaders() });
+    }
+
     const lead = await prisma.wehowareLeadEvent.create({
       data: {
         clientId: client.id,

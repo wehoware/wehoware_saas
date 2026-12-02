@@ -636,8 +636,8 @@ export default function LeadsPage() {
             const pv = summary.pageviews ?? 0;
             const tc = summary.telClicks ?? 0;
             const ld = summary.leads ?? 0;
-            const qf = summary.qualified ?? 0;
-            const cv = summary.converted ?? 0;
+            const qf = summary.qualifiedLeads ?? 0;
+            const cv = summary.convertedLeads ?? 0;
             const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : "—");
             const stages = [
               { label: "Visitors", value: v, sub: `${pv} pageviews` },
@@ -669,7 +669,7 @@ export default function LeadsPage() {
           { title: "Forms", value: summary.forms ?? 0, icon: FileText },
           { title: "Tel Clicks", value: summary.telClicks ?? 0, icon: MousePointerClick },
           { title: "Missed", value: summary.missed ?? 0, icon: PhoneMissed },
-          { title: "Converted", value: summary.converted ?? 0, icon: CheckCircle2 },
+          { title: "Converted", value: summary.convertedLeads ?? 0, icon: CheckCircle2 },
           { title: "Collected", value: fmtMoney(summary.collectedCents), icon: Banknote },
           { title: "Pipeline", value: fmtMoney(summary.pipelineCents), icon: DollarSign },
         ].map((s) => (

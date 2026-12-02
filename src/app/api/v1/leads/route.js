@@ -103,7 +103,7 @@ export const GET = withAuth(async (request) => {
     const clickWhere = { clientId };
     if (Object.keys(timeFilter).length) clickWhere.clickedAt = timeFilter;
 
-    const take = Math.min(FETCH_CAP, page * limit);
+    const take = FETCH_CAP; // grouping needs the full range — pagination applies to groups, not raw rows
 
     const [
       calls, leads, callsTotal, leadsTotal, clicks, pageviews, visitors,
@@ -178,6 +178,11 @@ export const GET = withAuth(async (request) => {
     if (statusParam === "missed") groups = groups.filter((g) => g.counts.missed > 0);
     else if (statusParam === "answered") groups = groups.filter((g) => g.counts.inbound > g.counts.missed);
 
+    // Group-level funnel counts — one person counts once regardless of how
+    // many interactions they have. (Row-level SQL counts would inflate the
+    // funnel past 100%, since a repeat caller has many qualified rows.)
+    const qualifiedGroups = groups.filter((g) => g.qualified).length;
+    const convertedGroups = groups.filter((g) => g.converted).length;
     const groupsTotal = groups.length;
     const items = groups.slice((page - 1) * limit, page * limit);
 
@@ -193,6 +198,8 @@ export const GET = withAuth(async (request) => {
     return NextResponse.json({
       summary: {
         leads: groupsTotal, // unique people, not interactions
+        qualifiedLeads: qualifiedGroups,
+        convertedLeads: convertedGroups,
         calls: callsTotal,
         forms: leadsTotal,
         telClicks: clicks,

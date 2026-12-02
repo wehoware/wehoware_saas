@@ -19,6 +19,7 @@
 import { NextResponse } from "next/server";
 import { withAuth } from "../../utils/auth-middleware";
 import { prisma } from "@/lib/prisma";
+import { groupInteractions } from "@/lib/leads/group";
 
 const MAX_LIMIT = 200;
 const FETCH_CAP = 2000; // merge happens in memory — bound the fetch per table
@@ -27,16 +28,8 @@ function buildCallWhere(clientId, url, timeFilter) {
   const where = { clientId };
   if (Object.keys(timeFilter).length) where.startTime = timeFilter;
 
-  const direction = url.searchParams.get("direction");
-  if (direction === "Inbound" || direction === "Outbound") where.direction = direction;
-
-  const status = url.searchParams.get("status");
-  if (status === "answered") where.missedCall = false;
-  if (status === "missed") where.missedCall = true;
-
-  const flag = url.searchParams.get("flag");
-  if (flag === "qualified") where.qualified = true;
-  if (flag === "converted") where.converted = true;
+  // NOTE: direction/status/flag are applied post-grouping (a group is the
+  // person, not the interaction) — never filter them in SQL here.
 
   const source = url.searchParams.get("source");
   if (source === "pending") where.attributedSource = null;
@@ -159,12 +152,29 @@ export const GET = withAuth(async (request) => {
         : Promise.resolve([]),
     ]);
 
-    const items = [
+    // Identity resolution: one row per person. Direction is intentionally
+    // NOT in the DB where — outbound calls fold into the lead's timeline;
+    // the direction filter applies to the group as a whole instead.
+    const merged = [
       ...calls.map((c) => ({ kind: "call", time: c.startTime, ...c })),
       ...leads.map((l) => ({ kind: "form", time: l.submittedAt, ...l })),
-    ]
-      .sort((a, b) => new Date(b.time) - new Date(a.time))
-      .slice((page - 1) * limit, page * limit);
+    ];
+    let groups = groupInteractions(merged);
+
+    const directionParam = url.searchParams.get("direction");
+    if (directionParam === "Outbound") groups = groups.filter((g) => g.pureOutbound);
+    else if (directionParam !== "all") groups = groups.filter((g) => !g.pureOutbound); // default Inbound: real leads only
+
+    const flagParam = url.searchParams.get("flag");
+    if (flagParam === "qualified") groups = groups.filter((g) => g.qualified);
+    else if (flagParam === "converted") groups = groups.filter((g) => g.converted);
+
+    const statusParam = url.searchParams.get("status");
+    if (statusParam === "missed") groups = groups.filter((g) => g.counts.missed > 0);
+    else if (statusParam === "answered") groups = groups.filter((g) => g.counts.inbound > g.counts.missed);
+
+    const groupsTotal = groups.length;
+    const items = groups.slice((page - 1) * limit, page * limit);
 
     const bySource = {};
     for (const s of [...bySourceCalls, ...bySourceLeads]) {
@@ -172,13 +182,12 @@ export const GET = withAuth(async (request) => {
       bySource[key] = (bySource[key] || 0) + s._count._all;
     }
 
-    const total = callsTotal + leadsTotal;
     const revenueCents = (revCalls._sum.revenueCents || 0) + (revLeads._sum.revenueCents || 0);
     const collectedCents = (paidCalls._sum.revenueCents || 0) + (paidLeads._sum.revenueCents || 0);
 
     return NextResponse.json({
       summary: {
-        leads: total,
+        leads: groupsTotal, // unique people, not interactions
         calls: callsTotal,
         forms: leadsTotal,
         telClicks: clicks,
@@ -193,7 +202,7 @@ export const GET = withAuth(async (request) => {
       leads: items,
       page,
       limit,
-      total,
+      total: groupsTotal,
     });
   } catch (err) {
     console.error("[GET /api/v1/leads] error:", err);

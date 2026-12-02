@@ -20,30 +20,23 @@ export const PATCH = withAuth(async (request) => {
     }
 
     const body = await request.json().catch(() => null);
-    const { kind, id, qualified, auto } = body || {};
-    if (!id || (kind !== "call" && kind !== "form")) {
-      return NextResponse.json({ error: "kind (call|form) and id are required" }, { status: 400 });
+    const { kind, id, ids, qualified, auto } = body || {};
+    const idList = Array.isArray(ids) ? ids : id ? [id] : [];
+    if (!idList.length || (kind !== "call" && kind !== "form")) {
+      return NextResponse.json({ error: "kind (call|form) and id or ids are required" }, { status: 400 });
     }
 
     const model = kind === "call" ? prisma.wehowareCallEvent : prisma.wehowareLeadEvent;
-
-    // Ownership check — the row must belong to the active client.
-    const existing = await model.findFirst({ where: { id, clientId }, select: { id: true } });
-    if (!existing) {
-      return NextResponse.json({ error: "Lead not found" }, { status: 404 });
-    }
 
     const data = auto === true
       ? { qualifiedManual: false }
       : { qualified: Boolean(qualified), qualifiedManual: true };
 
-    const updated = await model.update({ where: { id }, data });
-    return NextResponse.json({
-      ok: true,
-      id,
-      qualified: updated.qualified,
-      qualifiedManual: updated.qualifiedManual,
-    });
+    // Group-level override: update every interaction row of this person at
+    // once (scoped to the active client), so qualification — a property of
+    // the person — stays consistent across all their calls/forms.
+    const result = await model.updateMany({ where: { id: { in: idList }, clientId }, data });
+    return NextResponse.json({ ok: true, updated: result.count, qualified: data.qualified ?? undefined, qualifiedManual: data.qualifiedManual });
   } catch (err) {
     console.error("[PATCH /api/v1/leads/qualify] error:", err);
     return NextResponse.json(

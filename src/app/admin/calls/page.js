@@ -255,6 +255,66 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
   );
 }
 
+
+function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
+  const icon = (r) => r.kind === "form"
+    ? <FileText className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+    : r.direction === "Outbound"
+      ? <PhoneOutgoing className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+      : r.missedCall
+        ? <PhoneMissed className="h-3.5 w-3.5 text-red-500 shrink-0" />
+        : <PhoneIncoming className="h-3.5 w-3.5 text-green-600 shrink-0" />;
+  return (
+    <div className="py-2 space-y-2">
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        <span className="font-medium">
+          {[
+            lead.counts?.calls ? `${lead.counts.calls} call${lead.counts.calls > 1 ? "s" : ""}` : null,
+            lead.counts?.forms ? `${lead.counts.forms} form${lead.counts.forms > 1 ? "s" : ""}` : null,
+            lead.counts?.clicks ? `${lead.counts.clicks} ad click${lead.counts.clicks > 1 ? "s" : ""}` : null,
+            lead.ordersCount ? `${lead.ordersCount} order${lead.ordersCount > 1 ? "s" : ""}` : null,
+          ].filter(Boolean).join(" · ") || "Lead"}
+        </span>
+        {lead.repeatClicks ? <span className="text-amber-600 font-medium">repeat ad clicker — each click costs ad spend</span> : null}
+        <span className="text-muted-foreground">
+          Qualified: <span className="text-foreground font-medium">{lead.qualified ? "yes" : "no"}</span>
+          {lead.qualifiedManual ? " (manual)" : " (auto: ShopMonkey match)"}
+        </span>
+        {onToggleQualified && (
+          <button type="button" onClick={(e) => { e.stopPropagation(); onToggleQualified(lead); }} className="underline text-muted-foreground hover:text-foreground">
+            {lead.qualified ? "Unmark" : "Mark qualified"}
+          </button>
+        )}
+        {lead.qualifiedManual && onResetQualified && (
+          <button type="button" onClick={(e) => { e.stopPropagation(); onResetQualified(lead); }} className="underline text-muted-foreground hover:text-foreground">
+            Reset to auto
+          </button>
+        )}
+      </div>
+      <div className="border-l-2 border-muted pl-3 space-y-1.5">
+        {(lead.interactions || []).map((r) => (
+          <div key={`${r.kind}-${r.id}`} className="flex items-start gap-2 text-xs">
+            {icon(r)}
+            <div className="flex-1">
+              <span className="text-muted-foreground">{fmtDateTime(r.time)}</span>{" "}
+              {r.kind === "form" ? (
+                <span>form — {r.service || FORM_TYPE_LABELS[r.formType] || r.formType || "submission"}{r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}</span> : null}</span>
+              ) : (
+                <span>
+                  {r.direction === "Outbound" ? "shop called out" : r.missedCall ? "missed call" : "call in"}
+                  {r.durationSec ? ` · ${fmtDuration(r.durationSec)}` : ""}
+                  {r.matchedClick ? <span className="text-muted-foreground"> — via ad click{r.matchedClick.utmCampaign ? ` (${r.matchedClick.utmCampaign})` : ""}{r.matchedClick.utmTerm ? `, keyword "${r.matchedClick.utmTerm}"` : ""}</span> : null}
+                  {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
+                </span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function LeadsPage() {
   const { activeClient, isLoading: authLoading } = useAuth();
   const [days, setDays] = useState(30);
@@ -382,16 +442,23 @@ export default function LeadsPage() {
     }
   }, [fetchLeads]);
 
-  // Manual qualified override — PATCHes the row then refreshes the feed.
+  // Manual qualified override — applies to ALL of the person's interaction
+  // rows (qualification is a property of the lead, not one call).
   const patchQualified = useCallback(async (lead, payload) => {
     try {
-      const res = await fetch("/api/v1/leads/qualify", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: lead.kind, id: lead.id, ...payload }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || `Failed (${res.status})`);
+      const jobs = [];
+      if (lead.callIds?.length) jobs.push({ kind: "call", ids: lead.callIds });
+      if (lead.formIds?.length) jobs.push({ kind: "form", ids: lead.formIds });
+      if (!jobs.length) jobs.push({ kind: lead.kind === "form" ? "form" : "call", ids: [lead.id] });
+      for (const job of jobs) {
+        const res = await fetch("/api/v1/leads/qualify", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...job, ...payload }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || `Failed (${res.status})`);
+      }
       toast.success(payload.auto ? "Reset to automatic qualification" : payload.qualified ? "Marked qualified (manual)" : "Qualified removed (manual)");
       fetchLeads();
     } catch (err) {
@@ -692,49 +759,41 @@ export default function LeadsPage() {
                           )}
                         </TableCell>
                         <TableCell>
-                          {l.kind === "call" ? (
-                            <Badge variant="outline" className="gap-1"><PhoneCall className="h-3 w-3" />Call</Badge>
-                          ) : (
-                            <Badge variant="outline" className="gap-1"><FileText className="h-3 w-3" />Form</Badge>
-                          )}
+                          <div className="flex flex-col gap-1">
+                            {l.counts?.calls ? (
+                              <Badge variant="outline" className="gap-1 w-fit"><PhoneCall className="h-3 w-3" />{l.counts.calls} call{l.counts.calls > 1 ? "s" : ""}</Badge>
+                            ) : null}
+                            {l.counts?.forms ? (
+                              <Badge variant="outline" className="gap-1 w-fit"><FileText className="h-3 w-3" />{l.counts.forms} form{l.counts.forms > 1 ? "s" : ""}</Badge>
+                            ) : null}
+                          </div>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
-                          {fmtDateTime(l.time)}
+                          <div>{fmtDateTime(l.time)}</div>
+                          {l.firstTime && new Date(l.firstTime).getTime() !== new Date(l.time).getTime() && (
+                            <div className="text-xs text-muted-foreground">since {fmtDateTime(l.firstTime)}</div>
+                          )}
                         </TableCell>
                         <TableCell className="text-sm">
-                          {l.kind === "call" ? (
-                            l.direction === "Outbound" ? (
-                              <>
-                                <div>{l.toNumber || "Unknown"}</div>
-                                <div className="text-xs text-muted-foreground">outbound from shop</div>
-                              </>
-                            ) : (
-                              <>
-                                <div>{l.callerName || l.fromNumber || "Unknown"}</div>
-                                {l.callerName && l.fromNumber && (
-                                  <div className="text-xs text-muted-foreground">{l.fromNumber}</div>
-                                )}
-                              </>
-                            )
-                          ) : (
-                            <>
-                              <div>{l.name || "—"}</div>
-                              {(l.email || l.phone) && (
-                                <div className="text-xs text-muted-foreground">{l.email || l.phone}</div>
-                              )}
-                            </>
+                          <div>{l.displayName || "Unknown"}</div>
+                          {(l.displayPhone || l.displayEmail) && (
+                            <div className="text-xs text-muted-foreground">{l.displayEmail || `+${l.displayPhone}`}</div>
                           )}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground max-w-[200px]">
-                          {l.kind === "call" ? (
-                            <span>
-                              {l.direction === "Outbound" ? "Out" : "In"} · {fmtDuration(l.durationSec)} · {l.result || "—"}
-                            </span>
-                          ) : (
-                            <span className="line-clamp-2">
-                              {[l.service || FORM_TYPE_LABELS[l.formType] || l.formType, l.preferredDate].filter(Boolean).join(" · ")}
-                            </span>
+                          <div>
+                            {[
+                              l.counts?.inbound ? `${l.counts.inbound} in` : null,
+                              l.counts?.outbound ? `${l.counts.outbound} out` : null,
+                              l.counts?.missed ? `${l.counts.missed} missed` : null,
+                            ].filter(Boolean).join(" · ") || "—"}
+                          </div>
+                          {l.repeatClicks && (
+                            <div className="text-amber-600 font-medium">⚠ {l.counts.clicks} ad clicks — repeat clicker</div>
                           )}
+                          {!l.repeatClicks && l.counts?.clicks ? (
+                            <div>{l.counts.clicks} ad click</div>
+                          ) : null}
                         </TableCell>
                         <TableCell>
                           {l.kind === "call" && l.direction === "Outbound" ? (
@@ -744,7 +803,7 @@ export default function LeadsPage() {
                           )}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground max-w-[140px] truncate">
-                          {(l.kind === "call" ? l.matchedClick?.utmCampaign : l.utmCampaign) || "—"}
+                          {l.utmCampaign || "—"}
                         </TableCell>
                         <TableCell className="text-sm">
                           {l.revenueCents ? fmtMoney(l.revenueCents) : "—"}
@@ -752,7 +811,7 @@ export default function LeadsPage() {
                         <TableCell className="text-xs">
                           {l.converted ? (
                             <Badge>Converted</Badge>
-                          ) : l.kind === "call" && l.missedCall ? (
+                          ) : l.missedOpen ? (
                             <Badge variant="destructive">Missed</Badge>
                           ) : l.qualified ? (
                             <span className="text-muted-foreground">
@@ -766,7 +825,7 @@ export default function LeadsPage() {
                       {expandedId === l.id && (
                         <TableRow>
                           <TableCell colSpan={9} className="bg-muted/30">
-                            <JourneyStages lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} />
+                            <GroupTimeline lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} />
                           </TableCell>
                         </TableRow>
                       )}

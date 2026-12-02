@@ -36,11 +36,37 @@ function csvCell(value) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+function extractToken(request, url) {
+  const queryToken = url.searchParams.get("token");
+  if (queryToken) return queryToken;
+  const auth = request.headers.get("authorization") || "";
+  const bearer = auth.replace(/^Bearer\s+/i, "");
+  if (bearer && bearer !== auth) return bearer;
+  // Google Ads Data Manager's HTTPS connector only supports HTTP Basic
+  // auth — accept the token as either the username or the password.
+  const basic = auth.replace(/^Basic\s+/i, "");
+  if (basic && basic !== auth) {
+    try {
+      const decoded = Buffer.from(basic, "base64").toString("utf8");
+      const idx = decoded.indexOf(":");
+      if (idx >= 0) {
+        return { user: decoded.slice(0, idx), pass: decoded.slice(idx + 1), basic: true };
+      }
+    } catch {
+      // malformed basic auth — fall through to unauthorized
+    }
+  }
+  return null;
+}
+
 export async function GET(request) {
   const url = new URL(request.url);
-  const token = url.searchParams.get("token") || request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const token = extractToken(request, url);
   const expected = process.env.OFFLINE_CONV_EXPORT_TOKEN;
-  if (!expected || token !== expected) {
+  const authorized = typeof token === "string"
+    ? token === expected
+    : token && (token.user === expected || token.pass === expected);
+  if (!expected || !authorized) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

@@ -26,6 +26,8 @@ import {
   PhoneCall,
   MousePointerClick,
   PhoneMissed,
+  PhoneIncoming,
+  PhoneOutgoing,
   CheckCircle2,
   DollarSign,
   RefreshCw,

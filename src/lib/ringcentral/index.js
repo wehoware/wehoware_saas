@@ -23,6 +23,7 @@ import { prisma } from "@/lib/prisma";
 import { correlateCalls } from "@/lib/call-tracking/correlate";
 import { matchCallbackTimes } from "@/lib/call-tracking/callbacks";
 import { stitchCallsToOrders, stitchLeadEventsToOrders, refreshConvertedRevenue } from "@/lib/shopmonkey";
+import { analyzeCallRecordings } from "@/lib/call-analysis";
 import { getClientNotifyUsers } from "@/lib/appointment-notifications";
 
 const RC_API_BASE = process.env.RINGCENTRAL_API_BASE || "https://platform.ringcentral.com";
@@ -230,6 +231,17 @@ async function syncSource(source) {
     callbacks = { error: String(err?.message || err).slice(0, 300) };
   }
 
+  // AI call analysis: transcribe + verdict on answered recordings.
+  // Second source of truth for conversions (booked-but-no-order = leak).
+  let aiAnalysis = null;
+  try {
+    const token = await getAccessToken(source.creds);
+    aiAnalysis = await analyzeCallRecordings(source.clientId, token);
+  } catch (err) {
+    console.error(`[ringcentral] ai analysis failed for ${source.clientId}:`, err.message);
+    aiAnalysis = { error: String(err?.message || err).slice(0, 300) };
+  }
+
   // Missed-call alerts — only genuinely new calls (not upsert-refreshes) and
   // only from the last 24h, so the 30-day backfill can't flood the bell.
   let notified = 0;
@@ -267,7 +279,7 @@ async function syncSource(source) {
     });
   }
 
-  return { fetched: records.length, upserted, correlated, stitched, callbacks, notified };
+  return { fetched: records.length, upserted, correlated, stitched, callbacks, notified, aiAnalysis };
 }
 
 async function readConfig(integrationId) {

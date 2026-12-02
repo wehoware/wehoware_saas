@@ -106,7 +106,7 @@ export const GET = withAuth(async (request) => {
     const take = Math.min(FETCH_CAP, page * limit);
 
     const [
-      calls, leads, callsTotal, leadsTotal, clicks,
+      calls, leads, callsTotal, leadsTotal, clicks, pageviews, visitors,
       missed, qualified, convertedCalls, convertedLeads,
       revCalls, revLeads, paidCalls, paidLeads, bySourceCalls, bySourceLeads,
     ] = await Promise.all([
@@ -128,6 +128,11 @@ export const GET = withAuth(async (request) => {
       wantCalls ? prisma.wehowareCallEvent.count({ where: callWhere }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: leadWhere }) : Promise.resolve(0),
       prisma.wehowareCallClick.count({ where: clickWhere }),
+      prisma.wehowarePageview.count({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) } }).catch(() => 0),
+      prisma.wehowarePageview
+        .findMany({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) }, select: { sessionToken: true }, distinct: ["sessionToken"], take: 5000 })
+        .then((rows) => rows.filter((r) => r.sessionToken).length)
+        .catch(() => 0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, missedCall: true } }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, qualified: true } }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, converted: true } }) : Promise.resolve(0),
@@ -191,6 +196,8 @@ export const GET = withAuth(async (request) => {
         calls: callsTotal,
         forms: leadsTotal,
         telClicks: clicks,
+        pageviews,
+        visitors,
         missed,
         qualified,
         converted: convertedCalls + convertedLeads,

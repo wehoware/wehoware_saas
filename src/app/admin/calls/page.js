@@ -307,6 +307,9 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.durationSec ? ` · ${fmtDuration(r.durationSec)}` : ""}
                   {r.matchedClick ? <span className="text-muted-foreground"> — via ad click{r.matchedClick.utmCampaign ? ` (${r.matchedClick.utmCampaign})` : ""}{r.matchedClick.utmTerm ? `, keyword "${r.matchedClick.utmTerm}"` : ""}</span> : null}
                   {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
+                  {r.aiVerdict && r.aiVerdict !== "other" ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${r.aiVerdict === "booked" ? "bg-green-100 text-green-800" : r.aiVerdict === "estimate_requested" ? "bg-blue-100 text-blue-800" : r.aiVerdict === "spam" ? "bg-red-100 text-red-700" : "bg-muted text-muted-foreground"}`}>AI: {r.aiVerdict.replace(/_/g, " ")}</span> : null}
+                  {(r.aiVerdict === "booked" || r.aiVerdict === "estimate_requested") && !r.converted ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">⚠ no SM order — possible leak</span> : null}
+                  {r.aiSummary ? <div className="text-muted-foreground italic mt-0.5">"{r.aiSummary}"</div> : null}
                 </span>
               )}
             </div>
@@ -622,6 +625,39 @@ export default function LeadsPage() {
               <X className="h-3.5 w-3.5 mr-1" /> Clear
             </Button>
           )}
+        </div>
+      </div>
+
+      {/* Funnel strip — full pipeline at a glance */}
+      <div className="mb-6 rounded-lg border bg-card p-4">
+        <div className="flex flex-wrap items-center justify-center gap-y-3 text-center">
+          {(() => {
+            const v = summary.visitors ?? 0;
+            const pv = summary.pageviews ?? 0;
+            const tc = summary.telClicks ?? 0;
+            const ld = summary.leads ?? 0;
+            const qf = summary.qualified ?? 0;
+            const cv = summary.converted ?? 0;
+            const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : "—");
+            const stages = [
+              { label: "Visitors", value: v, sub: `${pv} pageviews` },
+              { label: "Call clicks", value: tc, sub: `${pct(tc, v)} of visitors` },
+              { label: "Leads", value: ld, sub: `${pct(ld, v)} of visitors` },
+              { label: "Qualified", value: qf, sub: `${pct(qf, ld)} of leads` },
+              { label: "Converted", value: cv, sub: `${pct(cv, ld)} of leads` },
+              { label: "Revenue", value: fmtMoney(summary.collectedCents), sub: `${fmtMoney(summary.pipelineCents)} pipeline` },
+            ];
+            return stages.map((st, i) => (
+              <div key={st.label} className="flex items-center">
+                <div className="px-3 md:px-5">
+                  <div className="text-xl font-bold">{st.value}</div>
+                  <div className="text-xs font-medium text-muted-foreground">{st.label}</div>
+                  <div className="text-[10px] text-muted-foreground">{st.sub}</div>
+                </div>
+                {i < stages.length - 1 && <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />}
+              </div>
+            ));
+          })()}
         </div>
       </div>
 

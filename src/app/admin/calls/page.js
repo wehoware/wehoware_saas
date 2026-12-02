@@ -322,7 +322,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
 
 export default function LeadsPage() {
   const { activeClient, isLoading: authLoading } = useAuth();
-  const [days, setDays] = useState(30);
+  const [days, setDays] = useState(0); // default: Today — this is a daily-monitoring dashboard
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [type, setType] = useState("all");

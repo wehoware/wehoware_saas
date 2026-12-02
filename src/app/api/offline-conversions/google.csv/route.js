@@ -62,12 +62,20 @@ function extractToken(request, url) {
 export async function GET(request) {
   const url = new URL(request.url);
   const token = extractToken(request, url);
-  const expected = process.env.OFFLINE_CONV_EXPORT_TOKEN;
+  const expected = process.env.OFFLINE_CONV_EXPORT_TOKEN?.trim();
+  // Trim incoming tokens too — copy-paste into Google's form often carries
+  // trailing whitespace/newlines.
   const authorized = typeof token === "string"
-    ? token === expected
-    : token && (token.user === expected || token.pass === expected);
+    ? token.trim() === expected
+    : token && (token.user.trim() === expected || token.pass.trim() === expected);
   if (!expected || !authorized) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    // WWW-Authenticate is mandatory on 401s per RFC 7617 — and reactive-auth
+    // clients (incl. Google's connector) only send credentials after this
+    // challenge.
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: { "WWW-Authenticate": 'Basic realm="offline-conversions"' } },
+    );
   }
 
   const clientId = url.searchParams.get("clientId") || undefined;

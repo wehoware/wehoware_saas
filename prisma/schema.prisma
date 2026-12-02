@@ -96,6 +96,7 @@ model WehowareClient {
   agentUserPreferences WehowareAgentUserPreference[]
   notifications         WehowareNotification[]
   callClicks         WehowareCallClick[]
+  pageviews           WehowarePageview[]
   callEvents         WehowareCallEvent[]
   leadEvents         WehowareLeadEvent[]
 
@@ -2948,6 +2949,34 @@ model WehowareAgentUserPreference {
 /// signal used to attribute real calls (wehoware_call_events) to channels.
 /// Attribution columns mirror the UTMs/click IDs the site captures on
 /// landing, so a click can be joined back to the ad campaign that sent it.
+/// A single pageview ping from a client website (top-of-funnel traffic).
+/// sessionToken joins visitors to tel-clicks and form leads deterministically.
+model WehowarePageview {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  clientId     String   @map("client_id") @db.VarChar(36)
+  viewedAt     DateTime @map("viewed_at")
+  path         String?  @db.VarChar(500)
+  referrer     String?  @db.VarChar(500)
+  gclid        String?  @db.VarChar(255)
+  gbraid       String?  @db.VarChar(255)
+  wbraid       String?  @db.VarChar(255)
+  utmSource    String?  @map("utm_source") @db.VarChar(255)
+  utmMedium    String?  @map("utm_medium") @db.VarChar(255)
+  utmCampaign  String?  @map("utm_campaign") @db.VarChar(255)
+  utmTerm      String?  @map("utm_term") @db.VarChar(255)
+  utmContent   String?  @map("utm_content") @db.VarChar(255)
+  sessionToken String?  @map("session_token") @db.VarChar(64)
+  ipHash       String?  @map("ip_hash") @db.VarChar(64)
+  userAgent    String?  @map("user_agent") @db.VarChar(500)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  client WehowareClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, viewedAt])
+  @@index([clientId, sessionToken])
+  @@map("wehoware_pageviews")
+}
+
 model WehowareCallClick {
   id           String    @id @default(uuid()) @db.VarChar(36)
   clientId     String    @map("client_id") @db.VarChar(36)
@@ -3008,6 +3037,10 @@ model WehowareCallEvent {
   shopmonkeyOrderId     String?  @map("shopmonkey_order_id") @db.VarChar(64)
   shopmonkeyCustomerId  String?  @map("shopmonkey_customer_id") @db.VarChar(64)
   orderStatus           String?  @map("order_status") @db.VarChar(50)
+  transcript            String?  @db.Text
+  aiSummary             String?  @map("ai_summary") @db.VarChar(500)
+  aiVerdict             String?  @map("ai_verdict") @db.VarChar(40)
+  aiAnalyzedAt          DateTime? @map("ai_analyzed_at")
   orderPaidAt           DateTime? @map("order_paid_at")
   rawPayload            Json?    @map("raw_payload") @db.Json
   createdAt             DateTime @default(now()) @map("created_at")

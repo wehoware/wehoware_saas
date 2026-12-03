@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
+import { BUSINESS_TZ, startOfDayInTz, startOfDayMinusDaysInTz, dateInputRangeInTz, dayKeyInTz } from "@/lib/timezone";
 import { useAuth } from "@/contexts/auth-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -115,7 +116,7 @@ function fmtMoney(cents) {
 function fmtDateTime(d) {
   if (!d) return "—";
   return new Date(d).toLocaleString(undefined, {
-    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: BUSINESS_TZ,
   });
 }
 
@@ -351,15 +352,19 @@ export default function LeadsPage() {
     if (!activeClient) return;
     setLoading(true);
     try {
+      // All range math is anchored to the shop timezone (BUSINESS_TZ) so
+      // every viewer — regardless of their own timezone — sees identical
+      // numbers for the same preset.
       let from, to;
       if (customRange) {
-        from = new Date(`${customFrom}T00:00:00`);
-        to = new Date(`${customTo}T23:59:59.999`);
+        ({ start: from, end: to } = dateInputRangeInTz(customFrom, customTo, BUSINESS_TZ));
       } else {
         to = new Date();
-        from = new Date();
-        if (days === 0) from.setHours(0, 0, 0, 0);
-        else from.setDate(from.getDate() - days);
+        if (days === 0) from = startOfDayInTz(new Date(), BUSINESS_TZ);
+        else {
+          // N-day presets mean N calendar days including today, in shop time.
+          from = startOfDayMinusDaysInTz(new Date(), days - 1, BUSINESS_TZ);
+        }
       }
       const params = new URLSearchParams({
         from: from.toISOString(),
@@ -488,7 +493,7 @@ export default function LeadsPage() {
   const dailySeries = useMemo(() => {
     const buckets = {};
     for (const l of leads) {
-      const day = new Date(l.time).toISOString().slice(0, 10);
+      const day = dayKeyInTz(new Date(l.time), BUSINESS_TZ);
       if (!buckets[day]) buckets[day] = { calls: 0, forms: 0 };
       buckets[day][l.kind === "call" ? "calls" : "forms"] += 1;
     }

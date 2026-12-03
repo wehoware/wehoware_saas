@@ -311,6 +311,9 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.aiVerdict && r.aiVerdict !== "other" ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${r.aiVerdict === "booked" ? "bg-green-100 text-green-800" : r.aiVerdict === "estimate_requested" ? "bg-blue-100 text-blue-800" : r.aiVerdict === "spam" ? "bg-red-100 text-red-700" : "bg-muted text-muted-foreground"}`}>AI: {r.aiVerdict.replace(/_/g, " ")}</span> : null}
                   {(r.aiVerdict === "booked" || r.aiVerdict === "estimate_requested") && !r.converted ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">⚠ no SM order — possible leak</span> : null}
                   {r.aiSummary ? <div className="text-muted-foreground italic mt-0.5">"{r.aiSummary}"</div> : null}
+                  {r.aiDetails?.outcomeDetail ? <div className="text-muted-foreground mt-0.5">not booked: {r.aiDetails.outcomeDetail}</div> : null}
+                  {r.aiDetails?.employeeNote ? <div className="text-muted-foreground mt-0.5">staff: {r.aiDetails.employeeNote}</div> : null}
+                  {r.aiDetails && r.aiDetails.offeredBooking === false && (r.aiVerdict === "estimate_requested" || r.aiVerdict === "price_shopping") ? <div className="mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-100 text-orange-800 inline-block">staff never offered a booking</div> : null}
                 </span>
               )}
             </div>

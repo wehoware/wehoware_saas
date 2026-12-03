@@ -3041,6 +3041,7 @@ model WehowareCallEvent {
   aiSummary             String?  @map("ai_summary") @db.VarChar(500)
   aiVerdict             String?  @map("ai_verdict") @db.VarChar(40)
   aiAnalyzedAt          DateTime? @map("ai_analyzed_at")
+  aiDetails             Json?     @map("ai_details")
   orderPaidAt           DateTime? @map("order_paid_at")
   rawPayload            Json?    @map("raw_payload") @db.Json
   createdAt             DateTime @default(now()) @map("created_at")

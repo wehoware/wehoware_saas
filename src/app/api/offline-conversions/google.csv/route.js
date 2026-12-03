@@ -36,6 +36,22 @@ function csvCell(value) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+
+function normalizePhone(raw) {
+  if (!raw) return "";
+  // E.164 for Google's user-provided-data matching: strip everything but
+  // digits, prepend +1 for bare 10-digit North American numbers.
+  const digits = String(raw).replace(/\D/g, "");
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  if (digits.length > 10) return `+${digits}`;
+  return digits ? `+${digits}` : "";
+}
+
+function normalizeEmail(raw) {
+  return raw ? String(raw).trim().toLowerCase() : "";
+}
+
 function extractToken(request, url) {
   const queryToken = url.searchParams.get("token");
   if (queryToken) return queryToken;
@@ -89,42 +105,73 @@ export async function GET(request) {
         ...(clientId ? { clientId } : {}),
         converted: true,
         convertedAt: { gte: since },
-        matchedClick: { gclid: { not: null } },
       },
       orderBy: { convertedAt: "desc" },
       take: 1000,
-      select: { convertedAt: true, revenueCents: true, matchedClick: { select: { gclid: true } } },
+      select: {
+        convertedAt: true,
+        revenueCents: true,
+        direction: true,
+        fromNumber: true,
+        toNumber: true,
+        matchedClick: { select: { gclid: true, gbraid: true, wbraid: true } },
+      },
     }),
     prisma.wehowareLeadEvent.findMany({
       where: {
         ...(clientId ? { clientId } : {}),
         converted: true,
         convertedAt: { gte: since },
-        OR: [{ gclid: { not: null } }, { gbraid: { not: null } }, { wbraid: { not: null } }],
       },
       orderBy: { convertedAt: "desc" },
       take: 1000,
-      select: { convertedAt: true, revenueCents: true, gclid: true, gbraid: true, wbraid: true },
+      select: { convertedAt: true, revenueCents: true, gclid: true, gbraid: true, wbraid: true, email: true, phone: true },
     }),
   ]);
 
   const rows = [];
   for (const c of calls) {
     if (!c.convertedAt) continue;
-    rows.push([c.matchedClick.gclid, "", "", convName, convTime(c.convertedAt), ((c.revenueCents || 0) / 100).toFixed(2), currency]);
+    // Inbound: the customer is the caller; outbound: the customer is who we called.
+    const customerPhone = normalizePhone(c.direction === "Outbound" ? c.toNumber : c.fromNumber);
+    rows.push({
+      gclid: c.matchedClick?.gclid || "",
+      gbraid: c.matchedClick?.gbraid || "",
+      wbraid: c.matchedClick?.wbraid || "",
+      email: "",
+      phone: customerPhone,
+      at: c.convertedAt,
+      value: ((c.revenueCents || 0) / 100).toFixed(2),
+    });
   }
   for (const l of leads) {
     if (!l.convertedAt) continue;
-    rows.push([l.gclid || "", l.gbraid || "", l.wbraid || "", convName, convTime(l.convertedAt), ((l.revenueCents || 0) / 100).toFixed(2), currency]);
+    rows.push({
+      gclid: l.gclid || "",
+      gbraid: l.gbraid || "",
+      wbraid: l.wbraid || "",
+      email: normalizeEmail(l.email),
+      phone: normalizePhone(l.phone),
+      at: l.convertedAt,
+      value: ((l.revenueCents || 0) / 100).toFixed(2),
+    });
   }
+
+  // Google can only attribute rows carrying at least one match key — a click
+  // id (gclid/gbraid/wbraid) or user-provided data (email/phone) for
+  // enhanced-conversions-for-leads matching. Keyless rows would only count
+  // as processing errors, so they are excluded here.
+  const keyed = rows.filter((r) => r.gclid || r.gbraid || r.wbraid || r.email || r.phone);
 
   // Data Manager expects row 1 to be the column headers — the legacy
   // Parameters row makes its parser read a single-column header and fail
   // with "unable to read the file format". Timezone is configured in Data
   // Manager's own mapping wizard instead.
   const csv = [
-    "Google Click ID,GBRAID,WBRAID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency",
-    ...rows.map((r) => r.map(csvCell).join(",")),
+    "Google Click ID,GBRAID,WBRAID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency,Email,Phone",
+    ...keyed.map((r) =>
+      [r.gclid, r.gbraid, r.wbraid, convName, convTime(r.at), r.value, currency, r.email, r.phone].map(csvCell).join(","),
+    ),
   ].join("\n");
 
   return new NextResponse(csv, {

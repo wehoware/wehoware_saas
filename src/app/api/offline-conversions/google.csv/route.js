@@ -118,8 +118,11 @@ export async function GET(request) {
     rows.push([l.gclid || "", l.gbraid || "", l.wbraid || "", convName, convTime(l.convertedAt), ((l.revenueCents || 0) / 100).toFixed(2), currency]);
   }
 
+  // Data Manager expects row 1 to be the column headers — the legacy
+  // Parameters row makes its parser read a single-column header and fail
+  // with "unable to read the file format". Timezone is configured in Data
+  // Manager's own mapping wizard instead.
   const csv = [
-    "Parameters:TimeZone=America/Toronto",
     "Google Click ID,GBRAID,WBRAID,Conversion Name,Conversion Time,Conversion Value,Conversion Currency",
     ...rows.map((r) => r.map(csvCell).join(",")),
   ].join("\n");

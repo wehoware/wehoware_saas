@@ -131,3 +131,14 @@ export async function GET(request) {
     },
   });
 }
+
+// Google's Data Manager connector's exact HTTP behavior is undocumented —
+// accept other methods identically rather than failing with a bare 405,
+// which their UI maps to the same "Invalid credentials" error.
+export async function POST(request) {
+  return GET(request);
+}
+
+export async function HEAD(request) {
+  return GET(request);
+}

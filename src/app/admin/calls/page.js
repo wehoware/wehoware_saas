@@ -408,6 +408,11 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.durationSec ? ` · ${fmtDuration(r.durationSec)}` : ""}
                   {r.matchedClick ? <span className="text-muted-foreground"> — via ad click{r.matchedClick.utmCampaign ? ` (${r.matchedClick.utmCampaign})` : ""}{r.matchedClick.utmTerm ? `, keyword "${r.matchedClick.utmTerm}"` : ""}</span> : null}
                   {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
+                  {r.channel === "google-ads" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800">Google Ads</span>
+                    : r.channel === "gbp-offline" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-800">GBP / offline</span>
+                    : r.channel === "direct-line" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700">direct line</span>
+                    : r.channel === "web-click" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-100 text-teal-800">web</span> : null}
+                  {r.aiVerdict === "status_check" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600">existing customer</span> : null}
                   {r.aiDetails?.score != null ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.aiDetails.score >= 8 ? "bg-green-100 text-green-800" : r.aiDetails.score >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>{r.aiDetails.score}/10</span> : null}
                 </span>
               )}

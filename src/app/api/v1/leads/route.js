@@ -134,7 +134,11 @@ export const GET = withAuth(async (request) => {
         .then((rows) => rows.filter((r) => r.sessionToken).length)
         .catch(() => 0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, missedCall: true } }) : Promise.resolve(0),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, qualified: true } }) : Promise.resolve(0),
+      // Qualified means genuinely new inquiry — existing customers checking
+      // their vehicle status, vendors and spam never count, even when a
+      // ShopMonkey match exists (repeat customers match by design).
+      // Unanalyzed calls (null verdict) still count — they're unknowns, not exclusions.
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, qualified: true, OR: [{ aiVerdict: null }, { aiVerdict: { notIn: ["status_check", "vendor", "spam"] } }] } }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, converted: true } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: { ...leadWhere, converted: true } }) : Promise.resolve(0),
       wantCalls

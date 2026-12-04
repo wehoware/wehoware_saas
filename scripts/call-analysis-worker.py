@@ -74,10 +74,16 @@ MAX_TRANSCRIPT_CHARS = 4000
 
 ANALYSIS_PROMPT = """You are analyzing a phone-call transcript for an auto repair shop. The transcript has NO speaker labels — infer who is the shop employee vs the caller from content (the employee answers for the shop, offers appointments, quotes prices).
 
+The reader is a busy shop owner, not a mechanic or a data analyst. Use plain simple words. Be brief.
+
 Respond with ONLY a JSON object (no markdown, no commentary) with these keys:
 - "summary": ONE sentence — what the caller wanted and how the call ended (max 200 chars).
 - "verdict": exactly one of: "booked" (customer committed to an appointment/visit or agreed to service), "estimate_requested" (customer asked for/was given a quote but no commitment), "price_shopping" (comparing prices, no real intent), "status_check" (existing customer checking on their vehicle), "spam" (telemarketing/scam/wrong number), "vendor" (business/supplier/insurance call, not a customer), "other".
 - "confidence": 0-100 how sure you are of the verdict.
+- "score": integer 1-10 rating how well the EMPLOYEE handled the call — NOT the outcome. 10 = friendly, helpful, offered a booking, captured name/phone/vehicle details. 5 = answered questions but passive, never tried to win the job. 1 = rude, dismissive, or lost the customer through mishandling. For spam/wrong-number calls score only how professionally the employee ended it.
+- "goods": array of up to 3 short phrases (max 8 words each) — specific things the employee did WELL. Empty array if nothing notable.
+- "bads": array of up to 3 short phrases (max 8 words each) — specific mistakes or missed opportunities by the employee. Empty array if none.
+- "improvement": ONE sentence — the single most important thing the employee should do better next time, in plain words. Empty string if the call was handled perfectly or there was no real customer interaction.
 - "outcome_detail": if verdict is estimate_requested/price_shopping/other, ONE short phrase WHY it did not book (e.g. "price too high", "wanted weekend appointment", "will call back"). Empty string if booked/not applicable.
 - "offered_booking": true if the EMPLOYEE actively offered an appointment/time or asked when the customer wants to come in; false if they just answered questions or the customer drove the booking themselves.
 - "employee_note": ONE sentence assessing how the employee handled the call — tone, helpfulness, whether they tried to win the job (max 150 chars)."""
@@ -135,7 +141,8 @@ def analyze(transcript):
                 {"role": "user", "content": f"Transcript:\n{transcript[:MAX_TRANSCRIPT_CHARS]}"},
             ],
             "temperature": 0.1,
-            "max_tokens": 600,
+            "max_tokens": 1200,
+            "chat_template_kwargs": {"enable_thinking": False},
         },
         timeout=300,
     )
@@ -157,6 +164,39 @@ def post_result(call_id, payload):
     res = requests.post(f"{SAAS_BASE}/api/call-analysis/results", headers=saas_headers(), json=payload, timeout=30)
     if not res.ok:
         log(f"  ! result post failed {res.status_code}: {res.text[:120]}")
+
+
+FAILCOUNT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".failcounts.json")
+
+
+def _failcounts():
+    try:
+        with open(FAILCOUNT_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_failcounts(d):
+    try:
+        with open(FAILCOUNT_PATH, "w") as f:
+            json.dump(d, f)
+    except Exception:
+        pass
+
+
+def failcount_bump(cid):
+    d = _failcounts()
+    d[cid] = d.get(cid, 0) + 1
+    _save_failcounts(d)
+    return d[cid]
+
+
+def failcount_clear(cid):
+    d = _failcounts()
+    if cid in d:
+        del d[cid]
+        _save_failcounts(d)
 
 
 def process_batch():
@@ -193,17 +233,26 @@ def process_batch():
                 "summary": result.get("summary", ""),
                 "verdict": result.get("verdict", "other"),
                 "confidence": result.get("confidence"),
+                "score": result.get("score"),
+                "goods": result.get("goods") if isinstance(result.get("goods"), list) else [],
+                "bads": result.get("bads") if isinstance(result.get("bads"), list) else [],
+                "improvement": result.get("improvement", ""),
                 "outcomeDetail": result.get("outcome_detail", ""),
                 "offeredBooking": result.get("offered_booking") is True,
                 "employeeNote": result.get("employee_note", ""),
             })
+            failcount_clear(cid)
             done += 1
             log(f"  {cid[:8]}: done — verdict {result.get('verdict')}")
         except Exception as e:
             log(f"  {cid[:8]}: error {str(e)[:150]}")
-            # do NOT post error for transient failures (whisper/llm down) —
-            # the call stays pending and retries next batch. Only permanent
-            # audio failures get marked, handled above.
+            # transient failures (whisper/llm down) stay pending and retry —
+            # but only up to 3 strikes, then the call is marked errored so a
+            # broken recording can't burn GPU tokens forever. The dashboard
+            # re-analyze button is the manual reset.
+            if failcount_bump(cid) >= 3:
+                post_result(cid, {"error": f"analysis failed 3 times: {str(e)[:120]}"})
+                log(f"  {cid[:8]}: 3 strikes — marked errored, use re-analyze to retry")
     return done
 
 

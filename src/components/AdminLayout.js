@@ -514,7 +514,7 @@ const AdminLayout = ({ children }) => {
   // Unconditionally call all hooks.
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isMobile, setIsMobile] = useState(false);
-  const { user, isLoading, logout } = useAuth();
+  const { user, isLoading, logout, activeClient } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
 
@@ -522,10 +522,12 @@ const AdminLayout = ({ children }) => {
   const role = user?.role?.toLowerCase() || "";
 
   // Filter sidebar items based on allowed roles (groups + nested children).
-  const allowedSections = useMemo(
-    () => filterSectionsByRole(sidebarSections, role, user?.activeClientRole),
-    [role, user?.activeClientRole],
-  );
+  const allowedSections = useMemo(() => {
+    const sections = filterSectionsByRole(sidebarSections, role, user?.activeClientRole);
+    // The Calls dashboard is custom-built for RapidFix Auto — hide it everywhere else.
+    if (activeClient?.id === "fce75c6e-733c-4f25-a0dd-bf067cdb6bcb") return sections;
+    return sections.filter((s) => s.href !== "/admin/calls");
+  }, [role, user?.activeClientRole, activeClient?.id]);
 
   // Find the active section/child for the current pathname.
   const activeRoute = useMemo(

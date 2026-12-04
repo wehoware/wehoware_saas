@@ -54,9 +54,14 @@ export async function POST(request) {
         aiAnalyzedAt: new Date(),
         aiDetails: {
           confidence: typeof body.confidence === "number" ? body.confidence : null,
+          score: Number.isInteger(body.score) && body.score >= 1 && body.score <= 10 ? body.score : null,
+          goods: Array.isArray(body.goods) ? body.goods.filter((g) => typeof g === "string").slice(0, 3).map((g) => g.slice(0, 120)) : [],
+          bads: Array.isArray(body.bads) ? body.bads.filter((b) => typeof b === "string").slice(0, 3).map((b) => b.slice(0, 120)) : [],
+          improvement: typeof body.improvement === "string" ? body.improvement.slice(0, 300) : "",
           outcomeDetail: typeof body.outcomeDetail === "string" ? body.outcomeDetail.slice(0, 200) : "",
           offeredBooking: body.offeredBooking === true,
           employeeNote: typeof body.employeeNote === "string" ? body.employeeNote.slice(0, 300) : "",
+          promptVersion: 2,
         },
       };
 

@@ -57,6 +57,9 @@ import {
 import AdminPageHeader from "@/components/AdminPageHeader";
 import { toast } from "react-hot-toast";
 
+// This dashboard is custom-built for exactly one client — RapidFix Auto.
+const RAPIDFIX_CLIENT_ID = "fce75c6e-733c-4f25-a0dd-bf067cdb6bcb";
+
 const RANGE_PRESETS = [
   { label: "Today", days: 0 },
   { label: "7 days", days: 7 },
@@ -176,8 +179,8 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
     <div className={kv}>
       <div>{fmtDateTime(lead.startTime)} — {lead.direction || "call"} {lead.direction === "Inbound" ? "from" : "to"} <span className="text-foreground">{lead.direction === "Inbound" ? (lead.fromNumber || "?") : (lead.toNumber || "?")}</span></div>
       <div>Duration: {fmtDuration(lead.durationSec)} · Result: {lead.result || "—"}</div>
-      {lead.recordingUrl && (
-        <div><a href={lead.recordingUrl} target="_blank" rel="noreferrer" className="underline">Recording</a></div>
+      {lead.recordingUrl && lead.id && (
+        <div><a href={`/api/call-analysis/recording?id=${lead.id}`} target="_blank" rel="noreferrer" className="underline">Recording</a></div>
       )}
     </div>
   ) : (
@@ -259,6 +262,103 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
 }
 
 
+
+// Compact per-call AI panel: audio playback + a 1-10 handling score + what
+// was good/bad/how to improve — deliberately terse, written for a busy owner
+// scanning whether staff handle calls properly. Handles prompt-v1 data
+// (no score/goods/bads) gracefully by showing whatever exists.
+function CallAnalysisPanel({ r }) {
+  const [queued, setQueued] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const hasAnalysis = Boolean(r.aiAnalyzedAt);
+  if (!r.recordingUrl && !hasAnalysis) return null;
+  const d = r.aiDetails || {};
+  const score = typeof d.score === "number" ? d.score : null;
+  const goods = Array.isArray(d.goods) ? d.goods.filter(Boolean) : [];
+  const bads = Array.isArray(d.bads) ? d.bads.filter(Boolean) : [];
+
+  const reanalyze = async (e) => {
+    e.stopPropagation();
+    setBusy(true);
+    try {
+      const res = await fetch("/api/call-analysis/reanalyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callEventId: r.id }),
+      });
+      if (res.ok) {
+        setQueued(true);
+        toast.success("Queued — the worker re-analyzes it within ~15 min");
+      } else {
+        toast.error("Re-analyze failed");
+      }
+    } catch {
+      toast.error("Re-analyze failed");
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="mt-1.5 mb-1 rounded-md border bg-muted/20 p-2 space-y-1.5 max-w-2xl" onClick={(e) => e.stopPropagation()}>
+      {r.recordingUrl ? (
+        <audio controls preload="none" src={`/api/call-analysis/recording?id=${r.id}`} className="w-full h-8" />
+      ) : null}
+      {hasAnalysis ? (
+        <>
+          <div className="flex items-center gap-2 flex-wrap">
+            {score != null ? (
+              <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${score >= 8 ? "bg-green-100 text-green-800" : score >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>
+                Call handling {score}/10
+              </span>
+            ) : null}
+            {r.aiVerdict && r.aiVerdict !== "other" ? (
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${r.aiVerdict === "booked" ? "bg-green-100 text-green-800" : r.aiVerdict === "estimate_requested" ? "bg-blue-100 text-blue-800" : r.aiVerdict === "spam" ? "bg-red-100 text-red-700" : "bg-muted text-muted-foreground"}`}>
+                {r.aiVerdict.replace(/_/g, " ")}
+              </span>
+            ) : null}
+            {(r.aiVerdict === "booked" || r.aiVerdict === "estimate_requested") && !r.converted ? (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">⚠ no SM order — possible leak</span>
+            ) : null}
+            {d.offeredBooking === false && (r.aiVerdict === "estimate_requested" || r.aiVerdict === "price_shopping") ? (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-100 text-orange-800">staff never offered a booking</span>
+            ) : null}
+            <button
+              type="button"
+              onClick={reanalyze}
+              disabled={busy || queued}
+              className="ml-auto text-[10px] underline text-muted-foreground hover:text-foreground disabled:no-underline disabled:opacity-60"
+              title="Queue a fresh AI analysis (runs within ~15 min)"
+            >
+              {queued ? "re-analysis queued…" : busy ? "queueing…" : "re-analyze"}
+            </button>
+          </div>
+          {r.aiSummary ? <div className="text-muted-foreground italic">"{r.aiSummary}"</div> : null}
+          {goods.length ? (
+            <div className="space-y-0.5">
+              {goods.map((g, i) => <div key={i} className="text-green-700 dark:text-green-400">✓ {g}</div>)}
+            </div>
+          ) : null}
+          {bads.length ? (
+            <div className="space-y-0.5">
+              {bads.map((b, i) => <div key={i} className="text-red-700 dark:text-red-400">✗ {b}</div>)}
+            </div>
+          ) : null}
+          {d.improvement ? <div className="text-amber-700 dark:text-amber-400">→ Next time: {d.improvement}</div> : null}
+          {d.outcomeDetail ? <div className="text-muted-foreground">not booked: {d.outcomeDetail}</div> : null}
+          {r.transcript ? (
+            <details className="text-muted-foreground">
+              <summary className="cursor-pointer text-[10px] underline">transcript</summary>
+              <div className="mt-1 whitespace-pre-wrap max-h-48 overflow-y-auto rounded bg-background p-1.5">{r.transcript}</div>
+            </details>
+          ) : null}
+        </>
+      ) : (
+        <div className="text-muted-foreground text-[11px]">{queued ? "re-analysis queued…" : "AI analysis pending — runs automatically within ~15 min"}</div>
+      )}
+    </div>
+  );
+}
+
 function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
   const icon = (r) => r.kind === "form"
     ? <FileText className="h-3.5 w-3.5 text-blue-500 shrink-0" />
@@ -308,14 +408,10 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.durationSec ? ` · ${fmtDuration(r.durationSec)}` : ""}
                   {r.matchedClick ? <span className="text-muted-foreground"> — via ad click{r.matchedClick.utmCampaign ? ` (${r.matchedClick.utmCampaign})` : ""}{r.matchedClick.utmTerm ? `, keyword "${r.matchedClick.utmTerm}"` : ""}</span> : null}
                   {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
-                  {r.aiVerdict && r.aiVerdict !== "other" ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${r.aiVerdict === "booked" ? "bg-green-100 text-green-800" : r.aiVerdict === "estimate_requested" ? "bg-blue-100 text-blue-800" : r.aiVerdict === "spam" ? "bg-red-100 text-red-700" : "bg-muted text-muted-foreground"}`}>AI: {r.aiVerdict.replace(/_/g, " ")}</span> : null}
-                  {(r.aiVerdict === "booked" || r.aiVerdict === "estimate_requested") && !r.converted ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">⚠ no SM order — possible leak</span> : null}
-                  {r.aiSummary ? <div className="text-muted-foreground italic mt-0.5">"{r.aiSummary}"</div> : null}
-                  {r.aiDetails?.outcomeDetail ? <div className="text-muted-foreground mt-0.5">not booked: {r.aiDetails.outcomeDetail}</div> : null}
-                  {r.aiDetails?.employeeNote ? <div className="text-muted-foreground mt-0.5">staff: {r.aiDetails.employeeNote}</div> : null}
-                  {r.aiDetails && r.aiDetails.offeredBooking === false && (r.aiVerdict === "estimate_requested" || r.aiVerdict === "price_shopping") ? <div className="mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-100 text-orange-800 inline-block">staff never offered a booking</div> : null}
+                  {r.aiDetails?.score != null ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.aiDetails.score >= 8 ? "bg-green-100 text-green-800" : r.aiDetails.score >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>{r.aiDetails.score}/10</span> : null}
                 </span>
               )}
+              {r.kind !== "form" ? <CallAnalysisPanel r={r} /> : null}
             </div>
           </div>
         ))}
@@ -511,6 +607,19 @@ export default function LeadsPage() {
       .sort((a, b) => b.count - a.count)
       .slice(0, 8);
   }, [summary]);
+
+  // Custom-built for RapidFix Auto only — other clients get a polite wall
+  // instead of a dashboard shaped around someone else's business.
+  if (!authLoading && activeClient && activeClient.id !== RAPIDFIX_CLIENT_ID) {
+    return (
+      <div className="p-6">
+        <AdminPageHeader title="Leads &amp; Calls" description="" />
+        <div className="rounded-lg border bg-muted/30 p-8 text-center text-sm text-muted-foreground max-w-lg mx-auto mt-10">
+          This dashboard is custom-built for <span className="font-medium text-foreground">RapidFix Auto and Diesel Service</span>. Switch to that client to use it.
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-6">

@@ -106,7 +106,7 @@ export const GET = withAuth(async (request) => {
     const take = FETCH_CAP; // grouping needs the full range — pagination applies to groups, not raw rows
 
     const [
-      calls, leads, callsTotal, leadsTotal, clicks, pageviews, visitors,
+      calls, leads, callsTotal, callsIn, callsOut, leadsTotal, clicks, pageviews, visitors,
       missed, qualified, convertedCalls, convertedLeads,
       revCalls, revLeads, paidCalls, paidLeads, bySourceCalls, bySourceLeads,
     ] = await Promise.all([
@@ -126,6 +126,8 @@ export const GET = withAuth(async (request) => {
           })
         : Promise.resolve([]),
       wantCalls ? prisma.wehowareCallEvent.count({ where: callWhere }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Inbound" } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Outbound" } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: leadWhere }) : Promise.resolve(0),
       prisma.wehowareCallClick.count({ where: clickWhere }),
       prisma.wehowarePageview.count({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) } }).catch(() => 0),
@@ -219,6 +221,8 @@ const merged = [
         qualifiedLeads: qualifiedGroups,
         convertedLeads: convertedGroups,
         calls: callsTotal,
+        callsIn,
+        callsOut,
         forms: leadsTotal,
         telClicks: clicks,
         pageviews,

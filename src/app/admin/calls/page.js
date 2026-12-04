@@ -816,6 +816,7 @@ export default function LeadsPage() {
               ) : (
                 <div className="text-2xl font-bold">{s.value}</div>
               )}
+              {s.sub ? <div className="text-[10px] text-muted-foreground mt-0.5">{s.sub}</div> : null}
             </CardContent>
           </Card>
         ))}

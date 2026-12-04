@@ -226,7 +226,7 @@ def process_batch():
                 continue
             log(f"  {cid[:8]}: {len(audio) // 1024}KB audio, transcribing…")
             transcript = transcribe(audio)
-            log(f"  {cid[:8]}: transcript {len(transcript)} chars, analyzing…")
+            log(f"  {cid[:8]}: transcribed, analyzing…")
             result = analyze(transcript)
             post_result(cid, {
                 "transcript": transcript[:6000],
@@ -243,7 +243,9 @@ def process_batch():
             })
             failcount_clear(cid)
             done += 1
-            log(f"  {cid[:8]}: done — verdict {result.get('verdict')}")
+            # privacy: no verdicts, no content metadata in server-side logs —
+            # this box is compute-only, all analysis lives in the SaaS database
+            log(f"  {cid[:8]}: done")
         except Exception as e:
             log(f"  {cid[:8]}: error {str(e)[:150]}")
             # transient failures (whisper/llm down) stay pending and retry —

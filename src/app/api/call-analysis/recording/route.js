@@ -32,11 +32,22 @@ export const GET = withAuth(async (request) => {
 
   try {
     const token = await getRecordingAccessToken(clientId);
-    const rcRes = await fetch(call.recordingUrl, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!rcRes.ok || !rcRes.body) {
-      return NextResponse.json({ error: `recording fetch failed (${rcRes.status})` }, { status: 502 });
+    // RingCentral quirk: the bare recording URL returns metadata JSON, not
+    // audio — the actual audio stream lives at <url>/content. Mirror the
+    // worker's candidate logic: accept the first response that really is audio.
+    let rcRes = null;
+    for (const candidate of [call.recordingUrl, `${call.recordingUrl}/content`]) {
+      const attempt = await fetch(candidate, { headers: { Authorization: `Bearer ${token}` } });
+      if (!attempt.ok) continue;
+      const ctype = attempt.headers.get("content-type") || "";
+      if (!ctype.includes("audio") && !ctype.includes("octet-stream") && candidate === call.recordingUrl) {
+        continue; // metadata json — fall through to /content
+      }
+      rcRes = attempt;
+      break;
+    }
+    if (!rcRes || !rcRes.body) {
+      return NextResponse.json({ error: "recording fetch failed — no audio at RingCentral" }, { status: 502 });
     }
     return new Response(rcRes.body, {
       status: 200,

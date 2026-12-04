@@ -20,9 +20,8 @@ Env vars:
   SAAS_BASE       default https://www.app.wehoware.ca
   SAAS_TOKEN      REQUIRED — the CRON_SECRET value from Amplify env
   CLIENT_ID       default the RapidFix client id below
-  RC_CLIENT_ID / RC_CLIENT_SECRET / RC_JWT   REQUIRED — same values as the
-                  SaaS RingCentral sync uses (copy from Amplify env)
-  RC_SERVER       default https://platform.ringcentral.com
+  (RingCentral access is automatic — the SaaS pending endpoint mints a
+  short-lived token with each batch, so no RC credentials live here.)
   WHISPER_URL     default http://localhost:9000  (faster-whisper-server)
   WHISPER_MODEL   default medium  (small is faster, large-v3 more accurate)
   LLM_URL         default http://localhost:18020/v1  (vLLM; ollama: :11434/v1)
@@ -83,7 +82,7 @@ Respond with ONLY a JSON object (no markdown, no commentary) with these keys:
 - "offered_booking": true if the EMPLOYEE actively offered an appointment/time or asked when the customer wants to come in; false if they just answered questions or the customer drove the booking themselves.
 - "employee_note": ONE sentence assessing how the employee handled the call — tone, helpfulness, whether they tried to win the job (max 150 chars)."""
 
-_rc_token = {"value": None, "expires": 0}
+_rc_token = {"value": None}
 
 
 def log(msg):
@@ -91,18 +90,9 @@ def log(msg):
 
 
 def rc_access_token():
-    if _rc_token["value"] and time.time() < _rc_token["expires"] - 120:
-        return _rc_token["value"]
-    res = requests.post(
-        f"{RC_SERVER}/restapi/oauth/token",
-        data={"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": RC_JWT},
-        auth=(RC_CLIENT_ID, RC_CLIENT_SECRET),
-        timeout=30,
-    )
-    res.raise_for_status()
-    body = res.json()
-    _rc_token["value"] = body["access_token"]
-    _rc_token["expires"] = time.time() + body.get("expires_in", 3600)
+    # The pending endpoint response carries a fresh token minted by the SaaS.
+    if not _rc_token["value"]:
+        raise RuntimeError("no rc token yet — fetch pending batch first")
     return _rc_token["value"]
 
 
@@ -177,7 +167,10 @@ def process_batch():
         timeout=30,
     )
     res.raise_for_status()
-    calls = res.json().get("calls", [])
+    payload = res.json()
+    if payload.get("rcToken"):
+        _rc_token["value"] = payload["rcToken"]
+    calls = payload.get("calls", [])
     if not calls:
         return 0
     log(f"batch: {len(calls)} calls")
@@ -217,9 +210,6 @@ def process_batch():
 def main():
     if not SAAS_TOKEN:
         print("SAAS_TOKEN is required (the CRON_SECRET value from Amplify env)")
-        sys.exit(1)
-    if not (RC_CLIENT_ID and RC_CLIENT_SECRET and RC_JWT):
-        print("RC_CLIENT_ID / RC_CLIENT_SECRET / RC_JWT are required")
         sys.exit(1)
     once = "--once" in sys.argv
     log(f"worker starting (once={once}) whisper={WHISPER_URL} llm={LLM_URL} model={LLM_MODEL}")

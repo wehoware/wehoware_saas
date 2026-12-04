@@ -290,6 +290,16 @@ async function readConfig(integrationId) {
   return row?.config && typeof row.config === "object" ? row.config : {};
 }
 
+/** Mint a short-lived RC access token for a client's RingCentral source.
+ *  Used by the call-analysis worker endpoints so the worker never needs RC
+ *  credentials of its own — the SaaS already holds working ones. */
+export async function getRecordingAccessToken(clientId) {
+  const sources = await getSources();
+  const source = sources.find((s) => s.clientId === clientId);
+  if (!source) return null;
+  return getAccessToken(source.creds);
+}
+
 /** Cron entrypoint — syncs every configured RingCentral source.
  *  Pass { clientId } to limit to a single client (manual admin trigger). */
 export async function runRingCentralCallSync({ clientId } = {}) {

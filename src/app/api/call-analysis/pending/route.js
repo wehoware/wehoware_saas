@@ -11,6 +11,7 @@
  */
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getRecordingAccessToken } from "@/lib/ringcentral";
 
 const MIN_DURATION_SEC = 20;
 
@@ -51,5 +52,8 @@ export async function GET(request) {
     },
   });
 
-  return NextResponse.json({ calls: pending, count: pending.length });
+  // The worker downloads audio straight from RingCentral — include a fresh
+  // short-lived token so it never needs RC credentials of its own.
+  const rcToken = await getRecordingAccessToken(clientId).catch(() => null);
+  return NextResponse.json({ calls: pending, count: pending.length, rcToken, rcServer: "https://platform.ringcentral.com" });
 }

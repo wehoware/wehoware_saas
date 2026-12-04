@@ -674,6 +674,16 @@ export default function LeadsPage() {
               {syncing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <PhoneCall className="h-4 w-4 mr-2" />}
               {syncing ? "Syncing…" : "Sync now"}
             </Button>
+            <Button size="sm" variant="ghost" className="h-8 text-xs" title="Re-queue AI analysis for calls scored before the scoring upgrade" onClick={async () => {
+              try {
+                const res = await fetch("/api/call-analysis/reanalyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ allUnscored: true }) });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) toast.success(d.queued ? `${d.queued} calls queued — scored within a few hours` : "Nothing to re-scan — all analyzed calls have scores");
+                else toast.error("Re-scan failed");
+              } catch { toast.error("Re-scan failed"); }
+            }}>
+              Re-scan AI
+            </Button>
           </div>
         </div>
 

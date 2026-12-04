@@ -160,7 +160,21 @@ export const GET = withAuth(async (request) => {
     // Identity resolution: one row per person. Direction is intentionally
     // NOT in the DB where — outbound calls fold into the lead's timeline;
     // the direction filter applies to the group as a whole instead.
-    const merged = [
+        // Line + channel derivation — the marketing tracking number vs the
+    // direct shop line, and the best-effort acquisition channel per call.
+    const MARKETING_LINE = "+14378364848";
+    const DIRECT_LINE = "+14375673838";
+    for (const c of calls) {
+      c.line = c.toNumber === MARKETING_LINE ? "marketing" : c.toNumber === DIRECT_LINE ? "direct" : "other";
+      const mc = c.matchedClick;
+      c.channel = mc?.gclid || /google/i.test(mc?.utmSource || "") ? "google-ads"
+        : mc ? "web-click"
+        : c.line === "marketing" ? "gbp-offline"   // dialed the tracking number with no ad click — GBP or offline/referral
+        : c.line === "direct" ? "direct-line"      // knows the shop number — existing customer or referral
+        : "unknown";
+    }
+
+const merged = [
       ...calls.map((c) => ({ kind: "call", time: c.startTime, ...c })),
       ...leads.map((l) => ({ kind: "form", time: l.submittedAt, ...l })),
     ];

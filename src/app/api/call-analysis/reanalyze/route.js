@@ -24,6 +24,20 @@ export const POST = withAuth(async (request) => {
   } catch {
     return NextResponse.json({ error: "invalid json" }, { status: 400 });
   }
+  // Bulk mode: re-queue every analyzed call that predates score-capable
+  // analysis (aiDetails.score missing). Small numbers — fetch, filter, update.
+  if (body?.allUnscored === true) {
+    const analyzed = await prisma.wehowareCallEvent.findMany({
+      where: { clientId, aiAnalyzedAt: { not: null } },
+      select: { id: true, aiDetails: true },
+    });
+    const ids = analyzed.filter((c) => c.aiDetails?.score == null).map((c) => c.id);
+    if (ids.length) {
+      await prisma.wehowareCallEvent.updateMany({ where: { id: { in: ids } }, data: { aiAnalyzedAt: null } });
+    }
+    return NextResponse.json({ ok: true, queued: ids.length });
+  }
+
   const id = body?.callEventId;
   if (!id || typeof id !== "string") {
     return NextResponse.json({ error: "callEventId required" }, { status: 400 });

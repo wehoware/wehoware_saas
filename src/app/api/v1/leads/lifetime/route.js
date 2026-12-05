@@ -29,7 +29,9 @@ function last10(phone) {
 
 function channelOf(call) {
   const mc = call.matchedClick;
-  if (mc?.gclid || /google/i.test(mc?.utmSource || "")) return "google-ads";
+  if (mc?.gclid) return "google-ads";
+  if (/gbp|business.?profile/i.test(`${mc?.utmSource || ""} ${mc?.utmMedium || ""}`)) return "gbp";
+  if (/google/i.test(mc?.utmSource || "")) return "google-ads";
   if (mc) return "web-click";
   return LINE_CHANNELS[call.toNumber] || "unknown";
 }

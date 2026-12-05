@@ -180,7 +180,13 @@ export const GET = withAuth(async (request) => {
       const entry = LINES[c.toNumber];
       c.line = entry?.line || "other";
       const mc = c.matchedClick;
-      c.channel = mc?.gclid || /google/i.test(mc?.utmSource || "") ? "google-ads"
+      // Priority matters: gclid is unambiguous paid traffic; GBP-UTM must be
+      // tested BEFORE generic google matching since GBP listings are often
+      // tagged utm_source=google (and ours will use utm_source=gbp).
+      const gbpUtm = /gbp|business.?profile/i.test(`${mc?.utmSource || ""} ${mc?.utmMedium || ""}`);
+      c.channel = mc?.gclid ? "google-ads"
+        : gbpUtm ? "gbp"
+        : /google/i.test(mc?.utmSource || "") ? "google-ads"
         : mc ? "web-click"
         : entry?.channel || "unknown";
     }

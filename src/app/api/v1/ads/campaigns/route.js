@@ -93,6 +93,12 @@ export const GET = withAuth(async (request) => {
     };
     return NextResponse.json({ campaigns: result, totals, configured: campaigns.length > 0 });
   } catch (err) {
+    // Migration-not-applied yet (table missing) is a normal pre-setup state —
+    // degrade to the dormant empty state instead of a 500 so the panel shows
+    // its friendly setup hint rather than vanishing.
+    if (String(err?.message || "").match(/does not exist|Unknown table|P2021/i)) {
+      return NextResponse.json({ campaigns: [], totals: null, configured: false });
+    }
     console.error("[GET /api/v1/ads/campaigns] error:", err);
     return NextResponse.json({ error: "Failed to load campaigns" }, { status: 500 });
   }

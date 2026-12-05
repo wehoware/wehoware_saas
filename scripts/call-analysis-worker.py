@@ -26,7 +26,7 @@ Env vars:
   WHISPER_MODEL   default medium  (small is faster, large-v3 more accurate)
   LLM_URL         default http://localhost:18020/v1  (vLLM; ollama: :11434/v1)
   LLM_API_KEY     default wehoware-vllm-2026  (ollama accepts anything)
-  LLM_MODEL       default qwen3.8-27b
+  LLM_MODEL       default qwen4-35b-a3b
   BATCH_SIZE      default 5
   IDLE_SLEEP      seconds between empty polls, default 120
 """
@@ -67,7 +67,7 @@ WHISPER_URL = os.environ.get("WHISPER_URL", "http://localhost:9000").rstrip("/")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "medium")
 LLM_URL = os.environ.get("LLM_URL", "http://localhost:18020/v1").rstrip("/")
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "wehoware-vllm-2026")
-LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.8-27b")
+LLM_MODEL = os.environ.get("LLM_MODEL", "qwen4-35b-a3b")
 BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "5"))
 IDLE_SLEEP = int(os.environ.get("IDLE_SLEEP", "120"))
 MAX_TRANSCRIPT_CHARS = 4000

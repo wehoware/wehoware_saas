@@ -5,6 +5,13 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Float, Sparkles } from "@react-three/drei";
 import * as THREE from "three";
 
+function seededRandom(seed) {
+  let t = seed + 0x6d2b79f5;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
 /* ── Core icosahedron with distort-like wobble ── */
 function AICore() {
   const meshRef = useRef();
@@ -174,9 +181,10 @@ function CoreParticles({ count = 800 }) {
   const positions = useMemo(() => {
     const arr = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      const r = 5 + Math.random() * 8;
-      const th = Math.random() * Math.PI * 2;
-      const ph = Math.acos(2 * Math.random() - 1);
+      const seed = count * 1000 + i * 3;
+      const r = 5 + seededRandom(seed) * 8;
+      const th = seededRandom(seed + 1) * Math.PI * 2;
+      const ph = Math.acos(2 * seededRandom(seed + 2) - 1);
       arr[i * 3] = r * Math.sin(ph) * Math.cos(th);
       arr[i * 3 + 1] = r * Math.sin(ph) * Math.sin(th);
       arr[i * 3 + 2] = r * Math.cos(ph);

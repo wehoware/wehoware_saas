@@ -30,6 +30,8 @@ import bcrypt from "bcryptjs";
 
 // Cookie names used by NextAuth v5 (vary by environment)
 const SESSION_COOKIE_NAMES = [
+  "authjs.session-token",
+  "__Secure-authjs.session-token",
   "next-auth.session-token",
   "__Secure-next-auth.session-token",
 ];
@@ -96,14 +98,8 @@ async function buildUserResponse(userId, activeClientId) {
 // Returns { user: UserObject } or { user: null } — never 4xx on
 // missing session (the frontend decides what to do with null).
 // ----------------------------------------------------------------
-export async function GET(request) {
-  let session;
-  try {
-    session = await auth();
-  } catch (err) {
-    console.error("[GET /api/v1/auth] Session read error:", err);
-    return NextResponse.json({ user: null });
-  }
+export const GET = auth(async (request) => {
+  const session = request.auth;
 
   if (!session?.user?.id) {
     return NextResponse.json({ user: null });
@@ -119,7 +115,7 @@ export async function GET(request) {
     // Return null rather than 500 — the frontend gracefully handles a null user
     return NextResponse.json({ user: null });
   }
-}
+});
 
 // ----------------------------------------------------------------
 // POST /api/v1/auth — Credential verification for API clients.

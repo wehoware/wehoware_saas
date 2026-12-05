@@ -4,6 +4,7 @@
 // the route handlers don't actually call.
 
 let _session = null;
+let _authCalls = [];
 
 export function __setSession(session) {
   _session = session;
@@ -11,10 +12,32 @@ export function __setSession(session) {
 
 export function __resetSession() {
   _session = null;
+  _authCalls = [];
 }
 
-export async function auth() {
-  return _session;
+export function __getAuthCalls() {
+  return [..._authCalls];
+}
+
+export function auth(...args) {
+  if (typeof args[0] === "function") {
+    _authCalls.push({ type: "wrap" });
+    const routeHandler = args[0];
+    return async (request, context) => {
+      request.auth = _session;
+      const response = await routeHandler(request, context);
+      if (_session && response && typeof response === "object") {
+        response.headers = {
+          ...(response.headers ?? {}),
+          "x-test-authjs-session-refreshed": "1",
+        };
+      }
+      return response;
+    };
+  }
+
+  _authCalls.push({ type: "read" });
+  return Promise.resolve(_session);
 }
 
 export const GET = () => {};

@@ -332,7 +332,7 @@ function CallAnalysisPanel({ r }) {
               {queued ? "re-analysis queued…" : busy ? "queueing…" : "re-analyze"}
             </button>
           </div>
-          {r.aiSummary ? <div className="text-muted-foreground italic">"{r.aiSummary}"</div> : null}
+          {r.aiSummary ? <div className="text-muted-foreground italic">&quot;{r.aiSummary}&quot;</div> : null}
           {goods.length ? (
             <div className="space-y-0.5">
               {goods.map((g, i) => <div key={i} className="text-green-700 dark:text-green-400">✓ {g}</div>)}

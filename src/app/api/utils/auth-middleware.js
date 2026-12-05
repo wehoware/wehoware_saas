@@ -186,7 +186,7 @@ async function authenticateWithApiKey(request) {
 /**
  * withAuth — higher-order function that wraps a Route Handler with:
  *   1. API key authentication (Authorization: Bearer whk_...) — checked first
- *   2. JWT session verification via NextAuth auth() — fallback if no API key
+ *   2. JWT session verification via the NextAuth route wrapper — fallback if no API key
  *   3. Profile lookup and role-based access control
  *   4. Optional client switching with audit logging
  *   5. request.user population for the handler
@@ -202,7 +202,7 @@ async function authenticateWithApiKey(request) {
  *   an activeClientRole (per-client role) in this list. Admins bypass this check.
  */
 export function withAuth(handler, options = {}) {
-  return async (request, context) => {
+  return auth(async (request, context) => {
     let profile;
 
     // --- API key authentication (checked first) ---
@@ -211,12 +211,7 @@ export function withAuth(handler, options = {}) {
       profile = apiKeyUser;
     } else {
       // --- JWT session authentication (fallback) ---
-      let session;
-      try {
-        session = await auth();
-      } catch (err) {
-        return serverError("withAuth] Session read error", err);
-      }
+      const session = request.auth;
 
       if (!session?.user?.id) {
         return unauthorized("Unauthorized - Not authenticated");
@@ -291,5 +286,5 @@ export function withAuth(handler, options = {}) {
     } catch (err) {
       return serverError("withAuth] Handler threw an unhandled error", err);
     }
-  };
+  });
 }

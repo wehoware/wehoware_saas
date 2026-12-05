@@ -10,9 +10,9 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
 
-export async function GET(request) {
+export const GET = auth(async (request) => {
   try {
-    const session = await auth();
+    const session = request.auth;
     if (!session?.user?.id) {
       return NextResponse.redirect(new URL("/login", request.url));
     }
@@ -56,4 +56,4 @@ export async function GET(request) {
     console.error("[Google OAuth Auth] exception:", err);
     return NextResponse.redirect(new URL("/admin/appointments?tab=settings&error=auth_failed", request.url));
   }
-}
+});

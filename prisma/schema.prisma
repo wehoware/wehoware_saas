@@ -100,7 +100,10 @@ model WehowareClient {
   callEvents         WehowareCallEvent[]
   leadEvents         WehowareLeadEvent[]
 
+  adsCampaigns         WehowareAdsCampaign[]
+
   @@map("wehoware_clients")
+
 }
 
 model WehowareProfile {
@@ -3112,4 +3115,40 @@ model WehowareLeadEvent {
   @@index([clientId, submittedAt])
   @@index([clientId, email])
   @@map("wehoware_lead_events")
+}
+
+model WehowareAdsCampaign {
+  id               String   @id @default(uuid()) @db.VarChar(36)
+  clientId         String   @map("client_id") @db.VarChar(36)
+  googleCustomerId String   @map("google_customer_id") @db.VarChar(32)
+  externalId       String   @map("external_id") @db.VarChar(64)
+  name             String   @db.VarChar(255)
+  status           String?  @db.VarChar(32)
+  channelType      String?  @map("channel_type") @db.VarChar(40)
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  client       WehowareClient             @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  dailyMetrics WehowareAdsCampaignDaily[]
+
+  @@unique([clientId, googleCustomerId, externalId])
+  @@index([clientId])
+  @@map("wehoware_ads_campaigns")
+}
+
+model WehowareAdsCampaignDaily {
+  id               String   @id @default(uuid()) @db.VarChar(36)
+  campaignId       String   @map("campaign_id") @db.VarChar(36)
+  date             DateTime @db.Date
+  impressions      Int      @default(0)
+  clicks           Int      @default(0)
+  costMicros       BigInt   @default(0) // Google bills in micros — 1e6 = $1
+  conversions      Float    @default(0)
+  conversionsValue Float    @default(0) @map("conversions_value")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  campaign WehowareAdsCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, date])
+  @@map("wehoware_ads_campaign_daily")
 }

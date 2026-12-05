@@ -168,16 +168,21 @@ export const GET = withAuth(async (request) => {
     // the direction filter applies to the group as a whole instead.
         // Line + channel derivation — the marketing tracking number vs the
     // direct shop line, and the best-effort acquisition channel per call.
-    const MARKETING_LINE = "+14378364848";
-    const DIRECT_LINE = "+14375673838";
+    // Line registry — each tracking number maps to the channel it represents.
+    // When the second RingCentral number for Google Business Profile is
+    // provisioned, it plugs in here and GBP separates deterministically.
+    const LINES = {
+      "+14378364848": { line: "marketing", channel: "gbp-offline" }, // main tracking number — ads/website/GBP combined
+      "+14375673838": { line: "direct", channel: "direct-line" },    // shop's direct line — existing customers/referrals
+      // "+1GBPNUMBER": { line: "gbp", channel: "gbp" },             // TODO: second tracking number — pure GBP line
+    };
     for (const c of calls) {
-      c.line = c.toNumber === MARKETING_LINE ? "marketing" : c.toNumber === DIRECT_LINE ? "direct" : "other";
+      const entry = LINES[c.toNumber];
+      c.line = entry?.line || "other";
       const mc = c.matchedClick;
       c.channel = mc?.gclid || /google/i.test(mc?.utmSource || "") ? "google-ads"
         : mc ? "web-click"
-        : c.line === "marketing" ? "gbp-offline"   // dialed the tracking number with no ad click — GBP or offline/referral
-        : c.line === "direct" ? "direct-line"      // knows the shop number — existing customer or referral
-        : "unknown";
+        : entry?.channel || "unknown";
     }
 
 const merged = [

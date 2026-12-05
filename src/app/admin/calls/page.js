@@ -359,6 +359,47 @@ function CallAnalysisPanel({ r }) {
   );
 }
 
+
+// Lifetime customer strip — lazy-fetched when a row expands. One line of
+// the stats that matter: how long they've been a customer, how they first
+// found the shop, lifetime interactions/orders/revenue, and average call
+// handling score across every conversation with them.
+function LifetimeStrip({ phone, email }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    if (!phone && !email) return;
+    const params = new URLSearchParams();
+    if (phone) params.set("phone", phone);
+    if (email) params.set("email", email);
+    fetch(`/api/v1/leads/lifetime?${params}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setData)
+      .catch(() => {});
+  }, [phone, email]);
+
+  if (!data || !data.customerSince) return null;
+  const money = (cents) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  const since = new Date(data.customerSince).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const chip = "px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground";
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground rounded-md border bg-muted/20 px-2 py-1.5 mb-2">
+      <span className="font-medium text-foreground">customer since {since}</span>
+      {data.firstTouch ? (
+        <span className={chip}>
+          first touch: {data.firstTouch.channelLabel}{data.firstTouch.campaign ? ` — ${data.firstTouch.campaign}` : ""}{data.firstTouch.keyword ? ` ("${data.firstTouch.keyword}")` : ""}
+        </span>
+      ) : null}
+      <span className={chip}>{data.counts.callsIn} in · {data.counts.callsOut} out{data.counts.forms ? ` · ${data.counts.forms} form${data.counts.forms > 1 ? "s" : ""}` : ""}</span>
+      {data.ordersCount ? <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800">{data.ordersCount} order{data.ordersCount > 1 ? "s" : ""} · {money(data.revenueCents)} lifetime</span> : null}
+      {data.aiStats ? (
+        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${data.aiStats.avgScore >= 8 ? "bg-green-100 text-green-800" : data.aiStats.avgScore >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>
+          avg call handling {data.aiStats.avgScore}/10 across {data.aiStats.analyzedCount} call{data.aiStats.analyzedCount > 1 ? "s" : ""}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
   const icon = (r) => r.kind === "form"
     ? <FileText className="h-3.5 w-3.5 text-blue-500 shrink-0" />
@@ -394,6 +435,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
           </button>
         )}
       </div>
+      <LifetimeStrip phone={lead.displayPhone} email={lead.displayEmail} />
       <div className="border-l-2 border-muted pl-3 space-y-1.5">
         {(lead.interactions || []).map((r) => (
           <div key={`${r.kind}-${r.id}`} className="flex items-start gap-2 text-xs">
@@ -410,6 +452,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
                   {r.channel === "google-ads" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800">Google Ads</span>
                     : r.channel === "gbp-offline" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-800">GBP / offline</span>
+                    : r.channel === "gbp" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-800">Google Business Profile</span>
                     : r.channel === "direct-line" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700">direct line</span>
                     : r.channel === "web-click" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-100 text-teal-800">web</span> : null}
                   {r.aiVerdict === "status_check" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600">existing customer</span> : null}
@@ -422,6 +465,91 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
         ))}
       </div>
     </div>
+  );
+}
+
+
+// Google Ads campaign performance — spend vs what it actually produced.
+// Ships dormant: renders a one-line setup hint until the Ads API sync lands
+// campaign rows in the database.
+function AdsPanel({ fromIso, toIso }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (fromIso) params.set("from", fromIso);
+    if (toIso) params.set("to", toIso);
+    fetch(`/api/v1/ads/campaigns?${params}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setData)
+      .catch(() => {});
+  }, [fromIso, toIso]);
+
+  if (!data) return null;
+  const money = (v) => `$${Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+  return (
+    <Card className="mb-6">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-medium flex items-center gap-2">
+          Google Ads campaigns
+          {data.configured && data.totals ? (
+            <span className="text-[11px] font-normal text-muted-foreground">
+              {money(data.totals.spend)} spend · {data.totals.clicks} clicks · {data.totals.leads} leads{data.totals.leads ? ` · ${money(data.totals.spend / data.totals.leads)}/lead` : ""}
+            </span>
+          ) : null}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {!data.configured ? (
+          <div className="text-xs text-muted-foreground">Not connected yet — campaign performance appears here once the Google Ads API credentials are configured.</div>
+        ) : data.campaigns.length === 0 ? (
+          <div className="text-xs text-muted-foreground">No campaign data in this range yet — sync runs daily.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-muted-foreground text-left">
+                  <th className="pb-1.5 font-medium">Campaign</th>
+                  <th className="pb-1.5 font-medium text-right">Spend</th>
+                  <th className="pb-1.5 font-medium text-right">Clicks</th>
+                  <th className="pb-1.5 font-medium text-right">CTR</th>
+                  <th className="pb-1.5 font-medium text-right">Leads</th>
+                  <th className="pb-1.5 font-medium text-right">Cost/lead</th>
+                  <th className="pb-1.5 font-medium text-right">Revenue</th>
+                  <th className="pb-1.5 font-medium text-right">Verdict</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.campaigns.map((c) => {
+                  const roi = c.revenueCents / 100 - c.spend;
+                  return (
+                    <tr key={c.id} className="border-t">
+                      <td className="py-1.5 pr-2 max-w-[220px] truncate" title={c.name}>{c.name}</td>
+                      <td className="py-1.5 text-right">{money(c.spend)}</td>
+                      <td className="py-1.5 text-right">{c.clicks}</td>
+                      <td className="py-1.5 text-right">{c.ctr}%</td>
+                      <td className="py-1.5 text-right font-medium">{c.leads}</td>
+                      <td className="py-1.5 text-right">{c.costPerLead != null ? money(c.costPerLead) : "—"}</td>
+                      <td className="py-1.5 text-right">{money(c.revenueCents / 100)}</td>
+                      <td className="py-1.5 text-right">
+                        {c.leads === 0 && c.spend > 20 ? (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-100 text-red-800">spending, no leads</span>
+                        ) : roi > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-green-100 text-green-800">profitable</span>
+                        ) : c.leads > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800">unproven</span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground">low data</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -593,6 +721,20 @@ export default function LeadsPage() {
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
   const onFilter = (setter) => (v) => { setter(v); setPage(1); };
+
+  // Same shop-timezone range math as fetchLeads, exposed in render scope
+  // so the AdsPanel queries the identical window.
+  const { rangeFromIso, rangeToIso } = useMemo(() => {
+    let from, to;
+    if (customRange) {
+      ({ start: from, end: to } = dateInputRangeInTz(customFrom, customTo, BUSINESS_TZ));
+    } else {
+      to = new Date();
+      if (days === 0) from = startOfDayInTz(new Date(), BUSINESS_TZ);
+      else from = startOfDayMinusDaysInTz(new Date(), days - 1, BUSINESS_TZ);
+    }
+    return { rangeFromIso: from.toISOString(), rangeToIso: to.toISOString() };
+  }, [customRange, customFrom, customTo, days]);
 
   const dailySeries = useMemo(() => {
     const buckets = {};
@@ -871,6 +1013,8 @@ export default function LeadsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <AdsPanel fromIso={rangeFromIso} toIso={rangeToIso} />
 
       {/* Lead feed */}
       <Card>

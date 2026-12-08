@@ -92,8 +92,16 @@ export const POST = withAuth(
       return NextResponse.json({ url });
     } catch (err) {
       console.error("[uploads POST] error:", err);
+      // Surface the underlying cause — this is an authenticated admin-only
+      // endpoint, and storage misconfiguration (the most common failure) is
+      // impossible to diagnose from a bare "Upload failed" without server
+      // log access.
+      const detail =
+        err?.message && typeof err.message === "string"
+          ? err.message.slice(0, 300)
+          : "Unknown storage error";
       return NextResponse.json(
-        { error: "Upload failed" },
+        { error: `Upload failed: ${detail}` },
         { status: 500 }
       );
     }

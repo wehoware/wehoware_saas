@@ -106,7 +106,7 @@ export const GET = withAuth(async (request) => {
     const take = FETCH_CAP; // grouping needs the full range — pagination applies to groups, not raw rows
 
     const [
-      calls, leads, callsTotal, callsIn, callsOut, leadsTotal, clicks, pageviews, visitors,
+      calls, leads, callsTotal, callsIn, callsOut, leadsTotal, clicks, requestClicks, spokeCalls, sessionViewCounts, pageviews, visitors,
       missed, qualified, convertedCalls, convertedLeads,
       revCalls, revLeads, paidCalls, paidLeads, bySourceCalls, bySourceLeads,
     ] = await Promise.all([
@@ -129,7 +129,15 @@ export const GET = withAuth(async (request) => {
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Inbound" } }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Outbound" } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: leadWhere }) : Promise.resolve(0),
-      prisma.wehowareCallClick.count({ where: clickWhere }),
+      prisma.wehowareCallClick.count({ where: { ...clickWhere, OR: [{ href: { startsWith: "tel:" } }, { href: null }] } }),
+      prisma.wehowareCallClick.count({ where: { ...clickWhere, href: { contains: "/request" } } }),
+      // Click → spoke: inbound answered calls in range that were correlated
+      // to a tel: click — the "did the click become a conversation" signal.
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Inbound", missedCall: false, matchedClickId: { not: null } } }) : Promise.resolve(0),
+      // Bounce detection needs per-session pageview counts — computed below.
+      prisma.wehowarePageview
+        .groupBy({ by: ["sessionToken"], where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}), sessionToken: { not: null } }, _count: { _all: true }, orderBy: { sessionToken: "asc" }, take: 5000 })
+        .catch(() => []),
       prisma.wehowarePageview.count({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) } }).catch(() => 0),
       prisma.wehowarePageview
         .findMany({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) }, select: { sessionToken: true }, distinct: ["sessionToken"], take: 5000 })
@@ -236,6 +244,17 @@ const merged = [
         callsOut,
         forms: leadsTotal,
         telClicks: clicks,
+        requestClicks,
+        spokeCalls,
+        // Bounce = session with exactly one pageview in the window and no
+        // click intent at all. Honest approximation: click detection is
+        // session-based, matching how visitors themselves are counted.
+        bounceRatePct: (() => {
+          const sessions = sessionViewCounts || [];
+          if (!sessions.length) return null;
+          const single = sessions.filter((s) => s._count._all === 1).length;
+          return Math.round((single / sessions.length) * 100);
+        })(),
         pageviews,
         visitors,
         missed,

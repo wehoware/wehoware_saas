@@ -40,19 +40,49 @@ const VALID_ENTITY_TYPES = new Set([
 ]);
 
 // ----------------------------------------------------------------
-// S3 config (optional — we only use S3 if all four are set)
+// S3 config (optional — we only use S3 if region, bucket, and credentials exist)
 // ----------------------------------------------------------------
-// NOTE: AWS_REGION / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are auto-injected
-// by AWS Amplify from the app's service role — do NOT set them in Amplify env vars.
-// S3_BUCKET_NAME / S3_CDN_URL use a non-"AWS_" prefix because Amplify rejects
-// user-set env vars starting with "AWS_". We fall back to the AWS_-prefixed names
-// for local dev where .env.local may still use the old convention.
-const S3_REGION = process.env.AWS_REGION;
+// Credential resolution order:
+//   1. S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY — the app's own IAM credentials.
+//      These use a non-"AWS_" prefix because AWS Amplify and Lambda RESERVE the
+//      "AWS_" prefix: user-set env vars starting with "AWS_" are rejected, so the
+//      app's real credentials can only reach the Lambda runtime unprefixed.
+//   2. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY — local-dev convention. In the
+//      Amplify Lambda runtime these are auto-injected TEMPORARY execution-role
+//      credentials, which (a) require AWS_SESSION_TOKEN for signing and (b) belong
+//      to a role that has no permissions on the app bucket — so production must
+//      use the S3_-prefixed credentials above.
+const S3_REGION = process.env.S3_REGION || process.env.AWS_REGION;
 const S3_BUCKET = process.env.S3_BUCKET_NAME || process.env.AWS_S3_BUCKET_NAME;
-const S3_KEY_ID = process.env.AWS_ACCESS_KEY_ID;
-const S3_KEY_SECRET = process.env.AWS_SECRET_ACCESS_KEY;
 const S3_CDN_URL = process.env.S3_CDN_URL || process.env.AWS_S3_CDN_URL; // optional
-const USE_S3 = Boolean(S3_REGION && S3_BUCKET && S3_KEY_ID && S3_KEY_SECRET);
+
+function resolveS3Credentials() {
+  if (process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY) {
+    return {
+      accessKeyId: process.env.S3_ACCESS_KEY_ID,
+      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+      ...(process.env.S3_SESSION_TOKEN
+        ? { sessionToken: process.env.S3_SESSION_TOKEN }
+        : {}),
+    };
+  }
+  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+    return {
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      // Temporary credentials (Lambda execution role, SSO, assumed roles) are
+      // rejected by S3 unless the session token is included in the signature.
+      // Long-lived IAM user keys simply don't have one — harmless when absent.
+      ...(process.env.AWS_SESSION_TOKEN
+        ? { sessionToken: process.env.AWS_SESSION_TOKEN }
+        : {}),
+    };
+  }
+  return null;
+}
+
+const S3_CREDENTIALS = resolveS3Credentials();
+const USE_S3 = Boolean(S3_REGION && S3_BUCKET && S3_CREDENTIALS);
 
 // Lazy-load the AWS SDK only if S3 is configured, so builds don't require the
 // dependency when using local storage. Webpack can't resolve a bare
@@ -76,10 +106,7 @@ async function getS3Client() {
   const { S3Client } = await loadAwsModule();
   _s3Client = new S3Client({
     region: S3_REGION,
-    credentials: {
-      accessKeyId: S3_KEY_ID,
-      secretAccessKey: S3_KEY_SECRET,
-    },
+    credentials: S3_CREDENTIALS,
   });
   return _s3Client;
 }

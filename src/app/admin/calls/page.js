@@ -913,9 +913,13 @@ export default function LeadsPage() {
             const qf = summary.qualifiedLeads ?? 0;
             const cv = summary.convertedLeads ?? 0;
             const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : "—");
+            const rc = summary.requestClicks ?? 0;
+            const spoke = summary.spokeCalls ?? 0;
+            const bounce = summary.bounceRatePct;
             const stages = [
-              { label: "Visitors", value: v, sub: `${pv} pageviews` },
-              { label: "Call clicks", value: tc, sub: `${pct(tc, v)} of visitors` },
+              { label: "Visitors", value: v, sub: bounce != null ? `${pv} views · ${bounce}% bounce` : `${pv} pageviews` },
+              { label: "Call clicks", value: tc, sub: tc > 0 ? `${pct(tc, v)} of visitors · ${spoke} spoke` : `${pct(tc, v)} of visitors` },
+              { label: "Book clicks", value: rc, sub: `${pct(rc, v)} of visitors` },
               { label: "Leads", value: ld, sub: `${pct(ld, v)} of visitors` },
               { label: "Qualified", value: qf, sub: `${pct(qf, ld)} of leads` },
               { label: "Converted", value: cv, sub: `${pct(cv, ld)} of leads` },

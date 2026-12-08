@@ -22,8 +22,36 @@ function defaultProvider() {
     fromAddress:
       process.env.EMAIL_FROM_ADDRESS ||
       "no-reply@wehoware.com",
-    region: process.env.AWS_REGION || "us-east-1",
+    region: process.env.SES_REGION || process.env.AWS_REGION || "us-east-1",
   };
+}
+
+// Credential resolution mirrors src/lib/storage.js: AWS Amplify and Lambda
+// RESERVE the "AWS_" prefix for user-set env vars, and the auto-injected
+// AWS_* values in Lambda are temporary execution-role credentials that both
+// require the session token and lack permissions on app resources. The only
+// way to inject the app's own IAM credentials in production is therefore the
+// non-prefixed SES_ACCESS_KEY_ID / SES_SECRET_ACCESS_KEY pair.
+function resolveSesCredentials() {
+  if (process.env.SES_ACCESS_KEY_ID && process.env.SES_SECRET_ACCESS_KEY) {
+    return {
+      accessKeyId: process.env.SES_ACCESS_KEY_ID,
+      secretAccessKey: process.env.SES_SECRET_ACCESS_KEY,
+      ...(process.env.SES_SESSION_TOKEN
+        ? { sessionToken: process.env.SES_SESSION_TOKEN }
+        : {}),
+    };
+  }
+  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+    return {
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      ...(process.env.AWS_SESSION_TOKEN
+        ? { sessionToken: process.env.AWS_SESSION_TOKEN }
+        : {}),
+    };
+  }
+  return null;
 }
 
 let injectedClient = null;
@@ -40,13 +68,8 @@ async function getSesClient() {
   const { SESClient } = await import("@aws-sdk/client-ses");
   const cfg = injectedConfig || defaultProvider();
   const clientConfig = { region: cfg.region };
-  // Explicitly pass credentials if env vars are set (more reliable on Vercel)
-  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
-    clientConfig.credentials = {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-    };
-  }
+  const credentials = resolveSesCredentials();
+  if (credentials) clientConfig.credentials = credentials;
   return new SESClient(clientConfig);
 }
 

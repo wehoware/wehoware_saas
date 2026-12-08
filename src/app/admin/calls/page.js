@@ -447,6 +447,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
               ) : (
                 <span>
                   {r.direction === "Outbound" ? "shop called out" : r.missedCall ? "missed call" : "call in"}
+                  {r.line === "ext111" ? <span className="text-muted-foreground"> on 4848</span> : r.line === "ext110" ? <span className="text-muted-foreground"> on 3838</span> : null}
                   {r.durationSec ? ` · ${fmtDuration(r.durationSec)}` : ""}
                   {r.matchedClick ? <span className="text-muted-foreground"> — via ad click{r.matchedClick.utmCampaign ? ` (${r.matchedClick.utmCampaign})` : ""}{r.matchedClick.utmTerm ? `, keyword "${r.matchedClick.utmTerm}"` : ""}</span> : null}
                   {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
@@ -454,6 +455,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                     : r.channel === "gbp-offline" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-800">GBP / offline</span>
                     : r.channel === "gbp" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-800">Google Business Profile</span>
                     : r.channel === "direct-line" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-700">direct line</span>
+                    : r.channel === "marketing-line" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-100 text-orange-800">marketing line</span>
                     : r.channel === "web-click" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-100 text-teal-800">web</span> : null}
                   {r.aiVerdict === "status_check" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600">existing customer</span> : null}
                   {r.aiDetails?.score != null ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.aiDetails.score >= 8 ? "bg-green-100 text-green-800" : r.aiDetails.score >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>{r.aiDetails.score}/10</span> : null}
@@ -560,6 +562,7 @@ export default function LeadsPage() {
   const [customTo, setCustomTo] = useState("");
   const [type, setType] = useState("all");
   const [direction, setDirection] = useState("Inbound");
+  const [line, setLine] = useState("all");
   const [status, setStatus] = useState("all");
   const [flag, setFlag] = useState("all");
   const [source, setSource] = useState("all");
@@ -606,6 +609,7 @@ export default function LeadsPage() {
       });
       if (type !== "all") params.set("type", type);
       if (direction !== "all") params.set("direction", direction);
+      if (line !== "all") params.set("line", line);
       if (status !== "all") params.set("status", status);
       if (flag !== "all") params.set("flag", flag);
       if (source !== "all") params.set("source", source);
@@ -618,7 +622,7 @@ export default function LeadsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeClient, days, customRange, customFrom, customTo, type, direction, status, flag, source, q, page, pageSize]);
+  }, [activeClient, days, customRange, customFrom, customTo, type, direction, line, status, flag, source, q, page, pageSize]);
 
   useEffect(() => {
     if (!authLoading && activeClient) fetchLeads();
@@ -715,9 +719,9 @@ export default function LeadsPage() {
   const total = data?.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const hasFilters = type !== "all" || direction !== "Inbound" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
+  const hasFilters = type !== "all" || direction !== "Inbound" || line !== "all" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
   const clearFilters = () => {
-    setType("all"); setDirection("Inbound"); setStatus("all"); setFlag("all"); setSource("all");
+    setType("all"); setDirection("Inbound"); setLine("all"); setStatus("all"); setFlag("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
   const onFilter = (setter) => (v) => { setter(v); setPage(1); };
@@ -854,6 +858,17 @@ export default function LeadsPage() {
               <SelectItem value="all">All directions</SelectItem>
               <SelectItem value="Inbound">Inbound</SelectItem>
               <SelectItem value="Outbound">Outbound</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={line} onValueChange={onFilter(setLine)} disabled={type === "form"}>
+            <SelectTrigger className="h-8 w-[185px] text-xs bg-background">
+              <SelectValue placeholder="Line" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All lines</SelectItem>
+              <SelectItem value="ext111">Ext 111 · (437) 836-4848 — ads/website</SelectItem>
+              <SelectItem value="ext110">Ext 110 · (437) 567-3838 — marketing</SelectItem>
+              <SelectItem value="other">Other / unregistered</SelectItem>
             </SelectContent>
           </Select>
           <Select value={status} onValueChange={onFilter(setStatus)} disabled={type === "form"}>

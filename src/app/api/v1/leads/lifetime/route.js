@@ -12,14 +12,10 @@
 import { NextResponse } from "next/server";
 import { withAuth } from "../../../utils/auth-middleware";
 import { prisma } from "@/lib/prisma";
+import { lineForCall } from "@/lib/call-tracking/lines";
 
-// Line registry — keep in sync with /api/v1/leads. When the GBP second
-// tracking number is provisioned it plugs in here too.
-const LINE_CHANNELS = {
-  "+14378364848": "gbp-offline",
-  "+14375673838": "direct-line",
-  // "+1GBPNUMBER": "gbp",
-};
+// Channel fallbacks come from the shared line registry — direction-aware
+// like the main feed, so outbound marketing-line calls classify correctly.
 
 function last10(phone) {
   if (!phone) return null;
@@ -33,7 +29,7 @@ function channelOf(call) {
   if (/gbp|business.?profile/i.test(`${mc?.utmSource || ""} ${mc?.utmMedium || ""}`)) return "gbp";
   if (/google/i.test(mc?.utmSource || "")) return "google-ads";
   if (mc) return "web-click";
-  return LINE_CHANNELS[call.toNumber] || "unknown";
+  return lineForCall(call)?.channel || "unknown";
 }
 
 const CHANNEL_LABELS = {
@@ -42,6 +38,7 @@ const CHANNEL_LABELS = {
   "gbp-offline": "GBP / offline",
   gbp: "Google Business Profile",
   "direct-line": "direct line",
+  "marketing-line": "marketing line",
   unknown: "unknown",
 };
 

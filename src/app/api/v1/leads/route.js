@@ -20,6 +20,7 @@ import { NextResponse } from "next/server";
 import { withAuth } from "../../utils/auth-middleware";
 import { prisma } from "@/lib/prisma";
 import { groupInteractions } from "@/lib/leads/group";
+import { lineForCall } from "@/lib/call-tracking/lines";
 
 const MAX_LIMIT = 200;
 const FETCH_CAP = 2000; // merge happens in memory — bound the fetch per table
@@ -174,19 +175,13 @@ export const GET = withAuth(async (request) => {
     // Identity resolution: one row per person. Direction is intentionally
     // NOT in the DB where — outbound calls fold into the lead's timeline;
     // the direction filter applies to the group as a whole instead.
-        // Line + channel derivation — the marketing tracking number vs the
-    // direct shop line, and the best-effort acquisition channel per call.
-    // Line registry — each tracking number maps to the channel it represents.
-    // When the second RingCentral number for Google Business Profile is
-    // provisioned, it plugs in here and GBP separates deterministically.
-    const LINES = {
-      "+14378364848": { line: "marketing", channel: "gbp-offline" }, // main tracking number — ads/website/GBP combined
-      "+14375673838": { line: "direct", channel: "direct-line" },    // shop's direct line — existing customers/referrals
-      // "+1GBPNUMBER": { line: "gbp", channel: "gbp" },             // TODO: second tracking number — pure GBP line
-    };
+        // Line + channel derivation via the shared registry: ext 111
+    // (437-836-4848, ads/website/GBP inbound) vs ext 110 (437-567-3838,
+    // marketing/outbound). Direction-aware — outbound calls classify on
+    // the caller-ID line they went out from.
     for (const c of calls) {
-      const entry = LINES[c.toNumber];
-      c.line = entry?.line || "other";
+      const entry = lineForCall(c);
+      c.line = entry?.key || "other";
       const mc = c.matchedClick;
       // Priority matters: gclid is unambiguous paid traffic; GBP-UTM must be
       // tested BEFORE generic google matching since GBP listings are often
@@ -208,6 +203,16 @@ const merged = [
     const directionParam = url.searchParams.get("direction");
     if (directionParam === "Outbound") groups = groups.filter((g) => g.pureOutbound);
     else if (directionParam !== "all") groups = groups.filter((g) => !g.pureOutbound); // default Inbound: real leads only
+
+    // Line filter — which tracked number the person interacted on. A lead
+    // who touched both lines appears under either filter (truthfully —
+    // they did interact there); "other" catches anything unregistered.
+    const lineParam = url.searchParams.get("line");
+    if (lineParam === "ext110" || lineParam === "ext111" || lineParam === "other") {
+      groups = groups.filter((g) =>
+        g.interactions.some((r) => r.kind === "call" && (r.line || "other") === lineParam)
+      );
+    }
 
     const flagParam = url.searchParams.get("flag");
     if (flagParam === "qualified") groups = groups.filter((g) => g.qualified);

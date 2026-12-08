@@ -25,6 +25,7 @@ import { matchCallbackTimes } from "@/lib/call-tracking/callbacks";
 import { stitchCallsToOrders, stitchLeadEventsToOrders, refreshConvertedRevenue } from "@/lib/shopmonkey";
 import { analyzeCallRecordings } from "@/lib/call-analysis";
 import { getClientNotifyUsers } from "@/lib/appointment-notifications";
+import { isRegisteredLineCall } from "@/lib/call-tracking/lines";
 
 const RC_API_BASE = process.env.RINGCENTRAL_API_BASE || "https://platform.ringcentral.com";
 const DEFAULT_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000; // first sync pulls 30 days
@@ -179,17 +180,40 @@ async function syncSource(source) {
 
   // Snapshot which externalIds already exist so we can tell newly-ingested
   // calls from updates — missed-call alerts only fire for genuinely new calls.
-  const existing = await prisma.wehowareCallEvent.findMany({
-    where: { clientId: source.clientId, externalId: { in: records.map((r) => String(r.id)).filter(Boolean) } },
-    select: { externalId: true },
-  });
+  // Session ids are also captured for the whole window: when a source flips
+  // between extension/company call-log scope, RingCentral can key the same
+  // physical call under different record ids — the session id is stable
+  // across both views, so it's the duplicate guard.
+  const [existing, windowRows] = await Promise.all([
+    prisma.wehowareCallEvent.findMany({
+      where: { clientId: source.clientId, externalId: { in: records.map((r) => String(r.id)).filter(Boolean) } },
+      select: { externalId: true },
+    }),
+    prisma.wehowareCallEvent.findMany({
+      where: { clientId: source.clientId, startTime: { gte: dateFrom }, sessionId: { not: null } },
+      select: { sessionId: true },
+    }),
+  ]);
   const existingIds = new Set(existing.map((e) => e.externalId));
+  const existingSessions = new Set(windowRows.map((e) => e.sessionId));
   const newMissedCalls = [];
 
   let upserted = 0;
+  let skippedForeignLine = 0;
+  let skippedDupeSession = 0;
   for (const rec of records) {
     if (!rec.id) continue;
     const mapped = mapRecord(rec);
+    // Line filter — only registered tracked lines (ext 110/111) enter the
+    // system; other numbers on the account stay out of the dashboard and
+    // out of the AI analysis budget.
+    if (!isRegisteredLineCall(mapped)) { skippedForeignLine += 1; continue; }
+    // Scope-switch duplicate guard: same physical call already ingested
+    // under a different record id — skip rather than double-count.
+    if (!existingIds.has(mapped.externalId) && mapped.sessionId && existingSessions.has(mapped.sessionId)) {
+      skippedDupeSession += 1;
+      continue;
+    }
     await prisma.wehowareCallEvent.upsert({
       where: {
         clientId_externalId: {
@@ -279,7 +303,7 @@ async function syncSource(source) {
     });
   }
 
-  return { fetched: records.length, upserted, correlated, stitched, callbacks, notified, aiAnalysis };
+  return { fetched: records.length, upserted, skippedForeignLine, skippedDupeSession, correlated, stitched, callbacks, notified, aiAnalysis };
 }
 
 async function readConfig(integrationId) {

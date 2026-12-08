@@ -174,11 +174,23 @@ export async function uploadThumbnail(file, entityType = "general") {
   }
 
   // Local filesystem
-  const absDir = path.join(process.cwd(), STORAGE_ROOT_RELATIVE, path.dirname(key));
-  await mkdir(absDir, { recursive: true });
-  const absPath = path.join(process.cwd(), STORAGE_ROOT_RELATIVE, key);
-  await writeFile(absPath, buffer);
-  return `${PUBLIC_URL_PREFIX}/${key}`;
+  try {
+    const absDir = path.join(process.cwd(), STORAGE_ROOT_RELATIVE, path.dirname(key));
+    await mkdir(absDir, { recursive: true });
+    const absPath = path.join(process.cwd(), STORAGE_ROOT_RELATIVE, key);
+    await writeFile(absPath, buffer);
+    return `${PUBLIC_URL_PREFIX}/${key}`;
+  } catch (err) {
+    // In serverless/Amplify runtimes the filesystem is read-only — reaching
+    // this fallback there means S3 env vars are missing. Make the error
+    // actionable instead of a cryptic ENOENT.
+    throw new Error(
+      `Local storage write failed (${err?.code || err?.message}). ` +
+      `If this is a deployed environment, S3 is not configured: set S3_ACCESS_KEY_ID, ` +
+      `S3_SECRET_ACCESS_KEY, S3_BUCKET_NAME and S3_REGION (AWS_-prefixed names are ` +
+      `reserved by Amplify/Lambda and cannot be user-set).`
+    );
+  }
 }
 
 // ----------------------------------------------------------------

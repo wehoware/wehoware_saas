@@ -171,5 +171,9 @@ export function groupInteractions(items) {
   }
 
   groups.sort((a, b) => new Date(b.time) - new Date(a.time));
+  for (const g of groups) {
+    // Stable favorite identity: the bucket key itself (phone:xxxx / email:xxxx).
+    g.favKey = g.key || null;
+  }
   return groups;
 }

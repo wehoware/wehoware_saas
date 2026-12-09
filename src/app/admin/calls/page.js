@@ -44,6 +44,7 @@ import {
   FileText,
   Download,
   Banknote,
+  Star,
 } from "lucide-react";
 import {
   BarChart,
@@ -588,6 +589,10 @@ export default function LeadsPage() {
   const [line, setLine] = useState("all");
   const [status, setStatus] = useState("all");
   const [flag, setFlag] = useState("all");
+  const [campaign, setCampaign] = useState("all");
+  const [keyword, setKeyword] = useState("all");
+  const [favOnly, setFavOnly] = useState(false);
+  const [favorites, setFavorites] = useState(() => new Set());
   const [source, setSource] = useState("all");
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
@@ -636,6 +641,9 @@ export default function LeadsPage() {
       if (status !== "all") params.set("status", status);
       if (flag !== "all") params.set("flag", flag);
       if (source !== "all") params.set("source", source);
+      if (campaign !== "all") params.set("campaign", campaign);
+      if (keyword !== "all") params.set("keyword", keyword);
+      if (favOnly) params.set("favorite", "true");
       if (q) params.set("q", q);
       const res = await fetch(`/api/v1/leads?${params}`);
       if (!res.ok) throw new Error(`Failed to load leads (${res.status})`);
@@ -645,7 +653,7 @@ export default function LeadsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeClient, days, customRange, customFrom, customTo, type, direction, line, status, flag, source, q, page, pageSize]);
+  }, [activeClient, days, customRange, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, favOnly, q, page, pageSize]);
 
   useEffect(() => {
     if (!authLoading && activeClient) fetchLeads();
@@ -742,8 +750,37 @@ export default function LeadsPage() {
   const total = data?.total || 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const hasFilters = type !== "all" || direction !== "Inbound" || line !== "all" || status !== "all" || flag !== "all" || source !== "all" || q || customRange;
+
+  // Favorite keys arrive with each payload — keep the local set in sync.
+  useEffect(() => {
+    if (!data?.favoriteKeys) return;
+    const incoming = new Set(data.favoriteKeys);
+    setFavorites((prev) => {
+      if (prev.size === incoming.size && [...incoming].every((k) => prev.has(k))) return prev;
+      return incoming;
+    });
+  }, [data?.favoriteKeys]);
+
+  const toggleFavorite = async (lead) => {
+    if (!lead.favKey) return;
+    // optimistic flip
+    setFavorites((prev) => {
+      const next = new Set(prev);
+      next.has(lead.favKey) ? next.delete(lead.favKey) : next.add(lead.favKey);
+      return next;
+    });
+    try {
+      await fetch("/api/v1/leads/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-client-id": activeClient?.id || "" },
+        body: JSON.stringify({ favKey: lead.favKey }),
+      });
+    } catch { /* optimistic state stays — next refetch corrects */ }
+  };
+
+  const hasFilters = type !== "all" || direction !== "Inbound" || line !== "all" || status !== "all" || flag !== "all" || source !== "all" || campaign !== "all" || keyword !== "all" || favOnly || q || customRange;
   const clearFilters = () => {
+    setCampaign("all"); setKeyword("all"); setFavOnly(false);
     setType("all"); setDirection("Inbound"); setLine("all"); setStatus("all"); setFlag("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
@@ -923,6 +960,36 @@ export default function LeadsPage() {
               <SelectItem value="converted">Converted</SelectItem>
             </SelectContent>
           </Select>
+          <Select value={campaign} onValueChange={onFilter(setCampaign)}>
+            <SelectTrigger className="h-8 w-[170px] text-xs bg-background">
+              <SelectValue placeholder="Campaign" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All campaigns</SelectItem>
+              {(data?.campaignPerf || []).map((c) => (
+                <SelectItem key={c.name} value={c.name}>{c.name} · {c.leads}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={keyword} onValueChange={onFilter(setKeyword)}>
+            <SelectTrigger className="h-8 w-[180px] text-xs bg-background">
+              <SelectValue placeholder="Keyword" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All keywords</SelectItem>
+              {(data?.keywordPerf || []).map((k) => (
+                <SelectItem key={k.name} value={k.name}>{k.name} · {k.leads}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <button
+            type="button"
+            onClick={() => { setPage(1); setFavOnly(!favOnly); }}
+            title="Show favorites only"
+            className={`h-8 w-8 inline-flex items-center justify-center rounded-md border transition-colors ${favOnly ? "bg-amber-100 border-amber-300 text-amber-600" : "bg-background text-muted-foreground hover:text-amber-500"}`}
+          >
+            <Star className={`h-3.5 w-3.5 ${favOnly ? "fill-amber-500 text-amber-500" : ""}`} />
+          </button>
           <div className="relative flex-1 min-w-[170px] max-w-[300px]">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
             <Input
@@ -941,7 +1008,7 @@ export default function LeadsPage() {
       </div>
 
       {/* Funnel strip — full pipeline at a glance */}
-      <div className="mb-6 rounded-lg border bg-card p-4">
+      <div className="mb-6 rounded-xl border bg-gradient-to-b from-card to-muted/30 p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-center gap-y-3 text-center">
           {(() => {
             const v = summary.visitors ?? 0;
@@ -978,27 +1045,29 @@ export default function LeadsPage() {
       </div>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3 mb-6">
         {[
-          { title: "Leads", value: summary.leads ?? 0, icon: Users },
-          { title: "Calls", value: summary.calls ?? 0, icon: PhoneCall },
-          { title: "Forms", value: summary.forms ?? 0, icon: FileText },
-          { title: "Tel Clicks", value: summary.telClicks ?? 0, icon: MousePointerClick },
-          { title: "Missed", value: summary.missed ?? 0, icon: PhoneMissed },
-          { title: "Converted", value: summary.convertedLeads ?? 0, icon: CheckCircle2 },
-          { title: "Collected", value: fmtMoney(summary.collectedCents), icon: Banknote },
-          { title: "Pipeline", value: fmtMoney(summary.pipelineCents), icon: DollarSign },
+          { title: "Leads", value: summary.leads ?? 0, icon: Users, tint: "bg-blue-100 text-blue-700" },
+          { title: "Calls", value: summary.calls ?? 0, icon: PhoneCall, tint: "bg-indigo-100 text-indigo-700" },
+          { title: "Forms", value: summary.forms ?? 0, icon: FileText, tint: "bg-teal-100 text-teal-700" },
+          { title: "Tel Clicks", value: summary.telClicks ?? 0, icon: MousePointerClick, tint: "bg-cyan-100 text-cyan-700" },
+          { title: "Missed", value: summary.missed ?? 0, icon: PhoneMissed, tint: "bg-red-100 text-red-700" },
+          { title: "Converted", value: summary.convertedLeads ?? 0, icon: CheckCircle2, tint: "bg-green-100 text-green-700" },
+          { title: "Collected", value: fmtMoney(summary.collectedCents), icon: Banknote, tint: "bg-emerald-100 text-emerald-700" },
+          { title: "Pipeline", value: fmtMoney(summary.pipelineCents), icon: DollarSign, tint: "bg-amber-100 text-amber-700" },
         ].map((s) => (
-          <Card key={s.title}>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">{s.title}</CardTitle>
-              <s.icon className="h-4 w-4 text-muted-foreground" />
+          <Card key={s.title} className="rounded-xl shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-150 border-muted/60">
+            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1 pt-3 px-3.5">
+              <CardTitle className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{s.title}</CardTitle>
+              <div className={`h-6 w-6 rounded-md flex items-center justify-center ${s.tint}`}>
+                <s.icon className="h-3.5 w-3.5" />
+              </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="px-3.5 pb-3">
               {loading && !data ? (
                 <Skeleton className="h-7 w-12" />
               ) : (
-                <div className="text-2xl font-bold">{s.value}</div>
+                <div className="text-xl font-bold tracking-tight">{s.value}</div>
               )}
               {s.sub ? <div className="text-[10px] text-muted-foreground mt-0.5">{s.sub}</div> : null}
             </CardContent>
@@ -1138,7 +1207,17 @@ export default function LeadsPage() {
                           )}
                         </TableCell>
                         <TableCell className="text-sm">
-                          <div>{l.displayName || "Unknown"}</div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); toggleFavorite(l); }}
+                              title={favorites.has(l.favKey) ? "Remove from favorites" : "Add to favorites"}
+                              className="shrink-0 text-muted-foreground hover:text-amber-500 transition-colors"
+                            >
+                              <Star className={`h-3.5 w-3.5 ${favorites.has(l.favKey) ? "fill-amber-400 text-amber-400" : ""}`} />
+                            </button>
+                            <span>{l.displayName || "Unknown"}</span>
+                          </div>
                           {(l.displayPhone || l.displayEmail) && (
                             <div className="text-xs text-muted-foreground">{l.displayEmail || `+${l.displayPhone}`}</div>
                           )}

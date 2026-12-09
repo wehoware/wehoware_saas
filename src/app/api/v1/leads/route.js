@@ -277,6 +277,15 @@ const merged = [
       ...calls.map((c) => ({ kind: "call", time: c.startTime, ...c })),
       ...leads.map((l) => ({ kind: "form", time: l.submittedAt, ...l })),
     ];
+    // Favorites — stored in wehoware_settings as a JSON array of identity
+    // keys (last-10 phone digits or lowercase email), zero schema cost.
+    const favRow = await prisma.wehowareSetting.findUnique({
+      where: { clientId_settingKey: { clientId, settingKey: "lead_favorites" } },
+    }).catch(() => null);
+    let favoriteKeys = [];
+    try { favoriteKeys = JSON.parse(favRow?.settingValue || "[]"); } catch { favoriteKeys = []; }
+    const favSet = new Set(favoriteKeys);
+
     let groups = groupInteractions(merged);
 
     const directionParam = url.searchParams.get("direction");
@@ -296,6 +305,15 @@ const merged = [
     const flagParam = url.searchParams.get("flag");
     if (flagParam === "qualified") groups = groups.filter((g) => g.qualified);
     else if (flagParam === "converted") groups = groups.filter((g) => g.converted);
+
+    // Favorites + campaign/keyword are person-level filters, applied to groups.
+    if (url.searchParams.get("favorite") === "true") {
+      groups = groups.filter((g) => favSet.has(g.favKey));
+    }
+    const campaignParam = (url.searchParams.get("campaign") || "").toLowerCase();
+    if (campaignParam) groups = groups.filter((g) => (g.utmCampaign || "").toLowerCase().includes(campaignParam));
+    const keywordParam = (url.searchParams.get("keyword") || "").toLowerCase();
+    if (keywordParam) groups = groups.filter((g) => (g.utmTerm || "").toLowerCase().includes(keywordParam));
 
     const statusParam = url.searchParams.get("status");
     if (statusParam === "missed") groups = groups.filter((g) => g.counts.missed > 0);
@@ -317,6 +335,35 @@ const merged = [
 
     const revenueCents = (revCalls._sum.revenueCents || 0) + (revLeads._sum.revenueCents || 0);
     const collectedCents = (paidCalls._sum.revenueCents || 0) + (paidLeads._sum.revenueCents || 0);
+
+        // Campaign/keyword performance rollups — from clicks carried on the
+    // in-scope groups, so dropdowns reflect the active date range/filters.
+    const perf = { campaigns: new Map(), keywords: new Map() };
+    for (const g of groups) {
+      const seenC = new Set(), seenK = new Set();
+      for (const inter of g.interactions || []) {
+        const clk = inter.matchedClick;
+        if (!clk) continue;
+        const camp = clk.utmCampaign, term = clk.utmTerm;
+        if (camp && !seenC.has(camp)) {
+          seenC.add(camp);
+          const e = perf.campaigns.get(camp) || { name: camp, leads: 0, converted: 0, revenueCents: 0 };
+          e.leads += 1;
+          if (g.converted) { e.converted += 1; e.revenueCents += g.revenueCents || 0; }
+          perf.campaigns.set(camp, e);
+        }
+        if (term && !seenK.has(term)) {
+          seenK.add(term);
+          const e = perf.keywords.get(term) || { name: term, leads: 0, converted: 0, revenueCents: 0 };
+          e.leads += 1;
+          if (g.converted) { e.converted += 1; e.revenueCents += g.revenueCents || 0; }
+          perf.keywords.set(term, e);
+        }
+      }
+    }
+    const sortPerf = (m) => [...m.values()].sort((a, b) => b.leads - a.leads || b.revenueCents - a.revenueCents).slice(0, 50);
+    const campaignPerf = sortPerf(perf.campaigns);
+    const keywordPerf = sortPerf(perf.keywords);
 
     return NextResponse.json({
       summary: {

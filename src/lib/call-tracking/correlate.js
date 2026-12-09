@@ -13,6 +13,7 @@
  */
 import { prisma } from "@/lib/prisma";
 import { sourceFromAttribution } from "@/lib/call-tracking/source";
+import { lineForCall } from "@/lib/call-tracking/lines";
 
 // How far back before the call a click can sit. Mobile tel: taps dial
 // within seconds; 5 minutes covers hesitation + slow devices.
@@ -40,6 +41,22 @@ export async function correlateCalls(clientId) {
   const usedClickIds = new Set();
 
   for (const call of calls) {
+    const line = lineForCall(call);
+
+    // Causal correctness before any time-window math:
+    //  - Outbound calls are shop-initiated; a web click cannot cause them.
+    //  - Inbound on non-ads lines (ext 110) cannot come from a website
+    //    tel: tap either — every tel: link on the site dials the ads line.
+    // Both get the line's honest fallback channel instead of borrowing
+    // attribution from an unrelated click that happened nearby in time.
+    if (call.direction === "Outbound" || !line || line.key !== "ext111") {
+      await prisma.wehowareCallEvent.update({
+        where: { id: call.id },
+        data: { attributedSource: line?.channel || "no_web_signal", attributionConfidence: "none" },
+      });
+      continue;
+    }
+
     const from = new Date(call.startTime.getTime() - MATCH_WINDOW_MS);
     const to = new Date(call.startTime.getTime() + CLOCK_SKEW_MS);
     const candidates = clicks.filter((c) => c.clickedAt >= from && c.clickedAt <= to);
@@ -52,9 +69,13 @@ export async function correlateCalls(clientId) {
       const click = candidates[candidates.length - 1];
       const ambiguous = candidates.length > 1 || usedClickIds.has(click.id);
       usedClickIds.add(click.id);
+      // Real mobile tap-to-dial behavior measured on this account: 4-33s.
+      // Beyond 90s the temporal link is speculation — cap at low confidence.
+      const delayMs = call.startTime.getTime() - click.clickedAt.getTime();
+      const immediate = delayMs <= 90 * 1000;
       update = {
         attributedSource: sourceFromAttribution(click),
-        attributionConfidence: ambiguous ? "low" : "high",
+        attributionConfidence: ambiguous || !immediate ? "low" : "high",
         matchedClickId: click.id,
       };
     }

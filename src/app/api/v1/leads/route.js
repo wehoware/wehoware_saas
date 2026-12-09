@@ -289,8 +289,11 @@ const merged = [
     let groups = groupInteractions(merged);
 
     const directionParam = url.searchParams.get("direction");
+    // Explicit-only filtering: the UI sends direction=Inbound for its default
+    // view, so an absent param means the user chose "All directions" — filtering
+    // here would silently hide pure-outbound people from that view.
     if (directionParam === "Outbound") groups = groups.filter((g) => g.pureOutbound);
-    else if (directionParam !== "all") groups = groups.filter((g) => !g.pureOutbound); // default Inbound: real leads only
+    else if (directionParam === "Inbound") groups = groups.filter((g) => !g.pureOutbound);
 
     // Line filter — which tracked number the person interacted on. A lead
     // who touched both lines appears under either filter (truthfully —

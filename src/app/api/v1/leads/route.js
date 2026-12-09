@@ -169,12 +169,12 @@ export const GET = withAuth(async (request) => {
     // Missed and Revenue numbers, not just the people list. "all" and the
     // default inbound view constrain nothing at row level — outbound rows
     // still count, because they are real activity the shop performed.
-    const directionParam = url.searchParams.get("direction");
-    if (directionParam === "Inbound") aggAnd.push({ direction: "Inbound" });
-    else if (directionParam === "Outbound") aggAnd.push({ direction: "Outbound" });
-    const statusParam = url.searchParams.get("status");
-    if (statusParam === "missed") aggAnd.push({ missedCall: true });
-    else if (statusParam === "answered") aggAnd.push({ missedCall: false });
+    const directionAgg = url.searchParams.get("direction");
+    if (directionAgg === "Inbound") aggAnd.push({ direction: "Inbound" });
+    else if (directionAgg === "Outbound") aggAnd.push({ direction: "Outbound" });
+    const statusAgg = url.searchParams.get("status");
+    if (statusAgg === "missed") aggAnd.push({ missedCall: true });
+    else if (statusAgg === "answered") aggAnd.push({ missedCall: false });
     const callAggWhere = aggAnd.length ? { ...callWhere, AND: aggAnd } : callWhere;
     const sourceParam = url.searchParams.get("source");
     const webScope = sourceWebWhere(sourceParam);

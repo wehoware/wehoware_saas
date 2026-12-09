@@ -162,9 +162,20 @@ export const GET = withAuth(async (request) => {
     const lineScope = lineCallWhere(lineParamForSql);
     // Aggregates are line-scoped; the group fetch deliberately is not — a
     // lead's expanded timeline keeps full cross-line context either way.
-    const callAggWhere = Object.keys(lineScope).length
-      ? { ...callWhere, AND: [...(callWhere.AND || []), lineScope] }
-      : callWhere;
+    const aggAnd = [...(callWhere.AND || [])];
+    if (Object.keys(lineScope).length) aggAnd.push(lineScope);
+    // Direction + status are row-level for aggregates even though they stay
+    // person-level for groups: filtering "missed" should move the Calls,
+    // Missed and Revenue numbers, not just the people list. "all" and the
+    // default inbound view constrain nothing at row level — outbound rows
+    // still count, because they are real activity the shop performed.
+    const directionParam = url.searchParams.get("direction");
+    if (directionParam === "Inbound") aggAnd.push({ direction: "Inbound" });
+    else if (directionParam === "Outbound") aggAnd.push({ direction: "Outbound" });
+    const statusParam = url.searchParams.get("status");
+    if (statusParam === "missed") aggAnd.push({ missedCall: true });
+    else if (statusParam === "answered") aggAnd.push({ missedCall: false });
+    const callAggWhere = aggAnd.length ? { ...callWhere, AND: aggAnd } : callWhere;
     const sourceParam = url.searchParams.get("source");
     const webScope = sourceWebWhere(sourceParam);
     if (webScope) Object.assign(clickWhere, webScope);

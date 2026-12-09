@@ -549,7 +549,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onAdd
                 </div>
               ) : null}
               {r.kind !== "form" ? <CallAnalysisPanel r={r} /> : null}
-              <InteractionComments interactionId={r.id} thread={notes?.[r.id]} onAddComment={addComment} onDeleteComment={deleteComment} />
+              <InteractionComments interactionId={r.id} thread={notes?.[r.id]} onAddComment={onAddComment} onDeleteComment={onDeleteComment} />
             </div>
           </div>
         ))}

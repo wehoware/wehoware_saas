@@ -20,10 +20,60 @@ import { NextResponse } from "next/server";
 import { withAuth } from "../../utils/auth-middleware";
 import { prisma } from "@/lib/prisma";
 import { groupInteractions } from "@/lib/leads/group";
-import { lineForCall } from "@/lib/call-tracking/lines";
+import { lineForCall, LINE_REGISTRY } from "@/lib/call-tracking/lines";
 
 const MAX_LIMIT = 200;
 const FETCH_CAP = 2000; // merge happens in memory — bound the fetch per table
+
+
+// Line filter as SQL — line classification is deterministic from direction +
+// numbers, so call-derived aggregates can be filtered in the database. The
+// group fetch stays unfiltered on purpose: a lead's timeline should keep its
+// full cross-line context even when the strip is filtered to one line.
+function lineCallWhere(lineParam) {
+  const nums = Object.keys(LINE_REGISTRY);
+  if (lineParam === "ext110" || lineParam === "ext111") {
+    const num = nums.find((n) => LINE_REGISTRY[n].key === lineParam);
+    if (!num) return {};
+    return {
+      OR: [
+        { direction: "Inbound", toNumber: num },
+        { direction: "Outbound", fromNumber: num },
+      ],
+    };
+  }
+  if (lineParam === "other") {
+    return {
+      AND: [
+        { NOT: { direction: "Inbound", toNumber: { in: nums } } },
+        { NOT: { direction: "Outbound", fromNumber: { in: nums } } },
+      ],
+    };
+  }
+  return {};
+}
+
+// Source filter mirrored onto web events (clicks/pageviews carry their own
+// attribution) — same classification logic as sourceFromAttribution.
+function sourceWebWhere(source) {
+  if (source === "google_ads") {
+    return {
+      OR: [
+        { gclid: { not: null } },
+        { gbraid: { not: null } },
+        { wbraid: { not: null } },
+        { utmMedium: "cpc", utmSource: { contains: "google" } },
+      ],
+    };
+  }
+  if (source === "utm") return { utmSource: { not: null } };
+  if (source && source.startsWith("utm:")) return { utmSource: source.slice(4) };
+  if (source === "meta_ads" || source === "meta_organic") {
+    return { OR: [{ utmSource: { contains: "facebook" } }, { utmSource: { contains: "instagram" } }, { utmSource: { contains: "meta" } }] };
+  }
+  if (source === "google_organic") return { referrer: { contains: "google." }, gclid: null, utmSource: null };
+  return null; // direct/no_web_signal/pending don't meaningfully constrain web events
+}
 
 function buildCallWhere(clientId, url, timeFilter) {
   const where = { clientId };
@@ -104,6 +154,24 @@ export const GET = withAuth(async (request) => {
     const clickWhere = { clientId };
     if (Object.keys(timeFilter).length) clickWhere.clickedAt = timeFilter;
 
+    // Filter-coherent metrics: the line filter constrains every call-derived
+    // aggregate in SQL (counts, revenue, spoke, bySource), and the source
+    // filter constrains web events by their own stored attribution — so the
+    // whole page moves together when either filter changes.
+    const lineParamForSql = url.searchParams.get("line");
+    const lineScope = lineCallWhere(lineParamForSql);
+    // Aggregates are line-scoped; the group fetch deliberately is not — a
+    // lead's expanded timeline keeps full cross-line context either way.
+    const callAggWhere = Object.keys(lineScope).length
+      ? { ...callWhere, AND: [...(callWhere.AND || []), lineScope] }
+      : callWhere;
+    const sourceParam = url.searchParams.get("source");
+    const webScope = sourceWebWhere(sourceParam);
+    if (webScope) Object.assign(clickWhere, webScope);
+    const pvWhere = { clientId };
+    if (Object.keys(timeFilter).length) pvWhere.viewedAt = timeFilter;
+    if (webScope) Object.assign(pvWhere, webScope);
+
     const take = FETCH_CAP; // grouping needs the full range — pagination applies to groups, not raw rows
 
     const [
@@ -126,46 +194,46 @@ export const GET = withAuth(async (request) => {
             take,
           })
         : Promise.resolve([]),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: callWhere }) : Promise.resolve(0),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Inbound" } }) : Promise.resolve(0),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Outbound" } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: callAggWhere }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, direction: "Inbound" } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, direction: "Outbound" } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: leadWhere }) : Promise.resolve(0),
       prisma.wehowareCallClick.count({ where: { ...clickWhere, OR: [{ href: { startsWith: "tel:" } }, { href: null }] } }),
       prisma.wehowareCallClick.count({ where: { ...clickWhere, href: { contains: "/request" } } }),
       // Click → spoke: inbound answered calls in range that were correlated
       // to a tel: click — the "did the click become a conversation" signal.
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, direction: "Inbound", missedCall: false, matchedClickId: { not: null } } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, direction: "Inbound", missedCall: false, matchedClickId: { not: null } } }) : Promise.resolve(0),
       // Bounce detection needs per-session pageview counts — computed below.
       prisma.wehowarePageview
-        .groupBy({ by: ["sessionToken"], where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}), sessionToken: { not: null } }, _count: { _all: true }, orderBy: { sessionToken: "asc" }, take: 5000 })
+        .groupBy({ by: ["sessionToken"], where: { ...pvWhere, sessionToken: { not: null } }, _count: { _all: true }, orderBy: { sessionToken: "asc" }, take: 5000 })
         .catch(() => []),
-      prisma.wehowarePageview.count({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) } }).catch(() => 0),
+      prisma.wehowarePageview.count({ where: pvWhere }).catch(() => 0),
       prisma.wehowarePageview
-        .findMany({ where: { clientId, ...(Object.keys(timeFilter).length ? { viewedAt: timeFilter } : {}) }, select: { sessionToken: true }, distinct: ["sessionToken"], take: 5000 })
+        .findMany({ where: pvWhere, select: { sessionToken: true }, distinct: ["sessionToken"], take: 5000 })
         .then((rows) => rows.filter((r) => r.sessionToken).length)
         .catch(() => 0),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, missedCall: true } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, missedCall: true } }) : Promise.resolve(0),
       // Qualified means genuinely new inquiry — existing customers checking
       // their vehicle status, vendors and spam never count, even when a
       // ShopMonkey match exists (repeat customers match by design).
       // Unanalyzed calls (null verdict) still count — they're unknowns, not exclusions.
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, qualified: true, OR: [{ aiVerdict: null }, { aiVerdict: { notIn: ["status_check", "vendor", "spam"] } }] } }) : Promise.resolve(0),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callWhere, converted: true } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, qualified: true, OR: [{ aiVerdict: null }, { aiVerdict: { notIn: ["status_check", "vendor", "spam"] } }] } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, converted: true } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: { ...leadWhere, converted: true } }) : Promise.resolve(0),
       wantCalls
-        ? prisma.wehowareCallEvent.aggregate({ where: callWhere, _sum: { revenueCents: true } })
+        ? prisma.wehowareCallEvent.aggregate({ where: callAggWhere, _sum: { revenueCents: true } })
         : Promise.resolve({ _sum: { revenueCents: 0 } }),
       wantLeads
         ? prisma.wehowareLeadEvent.aggregate({ where: leadWhere, _sum: { revenueCents: true } })
         : Promise.resolve({ _sum: { revenueCents: 0 } }),
       wantCalls
-        ? prisma.wehowareCallEvent.aggregate({ where: { ...callWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
+        ? prisma.wehowareCallEvent.aggregate({ where: { ...callAggWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
         : Promise.resolve({ _sum: { revenueCents: 0 } }),
       wantLeads
         ? prisma.wehowareLeadEvent.aggregate({ where: { ...leadWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
         : Promise.resolve({ _sum: { revenueCents: 0 } }),
       wantCalls
-        ? prisma.wehowareCallEvent.groupBy({ by: ["attributedSource"], where: callWhere, _count: { _all: true } })
+        ? prisma.wehowareCallEvent.groupBy({ by: ["attributedSource"], where: callAggWhere, _count: { _all: true } })
         : Promise.resolve([]),
       wantLeads
         ? prisma.wehowareLeadEvent.groupBy({ by: ["attributedSource"], where: leadWhere, _count: { _all: true } })

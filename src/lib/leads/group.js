@@ -131,7 +131,37 @@ export function groupInteractions(items) {
       shopmonkeyOrderId: distinctOrders[0]?.shopmonkeyOrderId || null,
       shopmonkeyCustomerId: rows.find((r) => r.shopmonkeyCustomerId)?.shopmonkeyCustomerId || null,
       attributedSource: attributed?.attributedSource || null,
-      utmCampaign: attributed?.utmCampaign || firstTouchClick?.utmCampaign || null,
+      // Display-grade source: real click attribution when present; otherwise
+      // the honest line-derived fallback — a call on the ads line with no
+      // preceding web click is GBP/offline/GBP-tap traffic, not "pending".
+      // null attributedSource rows mean "correlation hasn't processed this
+      // yet" — only those stay pending.
+      displaySource: (() => {
+        const src = attributed?.attributedSource;
+        if (src && src !== "no_web_signal") return src;
+        if (src === "no_web_signal") {
+          const fb = calls.map((c) => c.channel).find((ch) => ch && ch !== "unknown" && ch !== "web-click");
+          return fb || "offline";
+        }
+        return null; // truly unprocessed — correlation backlog
+      })(),
+      // utm lives on the matched click (calls carry no utm columns) — the
+      // click is the primary source; form-lead utm is the fallback.
+      utmCampaign: firstTouchClick?.utmCampaign || attributed?.utmCampaign || null,
+      utmTerm: firstTouchClick?.utmTerm || attributed?.utmTerm || null,
+      // Which tracked lines this person touched — drives the ext badges.
+      lines: [...new Set(calls.map((c) => c.line).filter((l) => l && l !== "other"))],
+      // Most recent AI handling score across the person's calls — the outer
+      // row surfaces it next to the status so quality is visible unexpanded.
+      latestAiScore: (() => {
+        const scored = calls.filter((c) => c.aiDetails?.score != null);
+        if (!scored.length) return null;
+        return scored[scored.length - 1].aiDetails.score;
+      })(),
+      latestAiVerdict: (() => {
+        const v = calls.filter((c) => c.aiVerdict);
+        return v.length ? v[v.length - 1].aiVerdict : null;
+      })(),
       repeatClicks: clicks >= 2,
       missedOpen,
       pureOutbound: inbound.length === 0 && forms.length === 0,

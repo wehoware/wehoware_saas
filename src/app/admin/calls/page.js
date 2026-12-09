@@ -87,6 +87,9 @@ const SOURCE_OPTIONS = [
   ["direct", "Direct"],
   ["referral", "Referral"],
   ["no_web_signal", "Offline / GBP"],
+  ["gbp-offline", "Offline / GBP"],
+  ["marketing-line", "Marketing line"],
+  ["offline", "Offline"],
   ["utm", "UTM tagged"],
   ["pending", "Pending (unattributed)"],
 ];
@@ -449,7 +452,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.direction === "Outbound" ? "shop called out" : r.missedCall ? "missed call" : "call in"}
                   {r.line === "ext111" ? <span className="text-muted-foreground"> on 4848</span> : r.line === "ext110" ? <span className="text-muted-foreground"> on 3838</span> : null}
                   {r.durationSec ? ` · ${fmtDuration(r.durationSec)}` : ""}
-                  {r.matchedClick ? <span className="text-muted-foreground"> — via ad click{r.matchedClick.utmCampaign ? ` (${r.matchedClick.utmCampaign})` : ""}{r.matchedClick.utmTerm ? `, keyword "${r.matchedClick.utmTerm}"` : ""}</span> : null}
+                  {r.matchedClick ? <span className="text-muted-foreground"> — via ad click</span> : null}
                   {r.converted && r.conversionNote ? <span className="text-green-700"> → {r.conversionNote}{r.revenueCents ? ` · ${fmtMoney(r.revenueCents)}` : ""}{r.orderPaidAt ? " (paid)" : " (pipeline)"}</span> : null}
                   {r.channel === "google-ads" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800">Google Ads</span>
                     : r.channel === "gbp-offline" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-100 text-purple-800">GBP / offline</span>
@@ -461,6 +464,26 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                   {r.aiDetails?.score != null ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.aiDetails.score >= 8 ? "bg-green-100 text-green-800" : r.aiDetails.score >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>{r.aiDetails.score}/10</span> : null}
                 </span>
               )}
+              {r.kind !== "form" && r.matchedClick ? (
+                <div className="mt-1 mb-1.5 rounded-md border border-blue-200 bg-blue-50/60 px-2 py-1.5 text-[11px] space-y-0.5">
+                  <div className="font-medium text-blue-900">Ad click details — use for negative-keyword decisions</div>
+                  {r.matchedClick.utmTerm ? (
+                    <div>keyword: <span className="font-semibold text-foreground select-all">"{r.matchedClick.utmTerm}"</span></div>
+                  ) : (
+                    <div className="text-muted-foreground">keyword: not captured (auto-tagging without term, or call-only placement)</div>
+                  )}
+                  <div className="text-muted-foreground">
+                    campaign id: <span className="text-foreground select-all">{r.matchedClick.utmCampaign || "—"}</span>
+                    {r.matchedClick.utmContent ? <> · ad group/content: <span className="text-foreground select-all">{r.matchedClick.utmContent}</span></> : null}
+                  </div>
+                  <div className="text-muted-foreground">
+                    clicked {fmtDateTime(r.matchedClick.clickedAt)}
+                    {r.matchedClick.utmSource || r.matchedClick.utmMedium ? <> · {[r.matchedClick.utmSource, r.matchedClick.utmMedium].filter(Boolean).join(" / ")}</> : null}
+                    {r.matchedClick.gclid ? " · gclid captured" : " · no gclid"}
+                    {r.matchedClick.landingPage ? <> · landing: {r.matchedClick.landingPage}</> : null}
+                  </div>
+                </div>
+              ) : null}
               {r.kind !== "form" ? <CallAnalysisPanel r={r} /> : null}
             </div>
           </div>
@@ -1100,6 +1123,12 @@ export default function LeadsPage() {
                             {l.counts?.forms ? (
                               <Badge variant="outline" className="gap-1 w-fit"><FileText className="h-3 w-3" />{l.counts.forms} form{l.counts.forms > 1 ? "s" : ""}</Badge>
                             ) : null}
+                            {(l.lines || []).includes("ext111") ? (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700 border border-blue-200 w-fit">ext 111 · 4848</span>
+                            ) : null}
+                            {(l.lines || []).includes("ext110") ? (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-50 text-orange-700 border border-orange-200 w-fit">ext 110 · 3838</span>
+                            ) : null}
                           </div>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
@@ -1133,7 +1162,7 @@ export default function LeadsPage() {
                           {l.kind === "call" && l.direction === "Outbound" ? (
                             <span className="text-xs text-muted-foreground">—</span>
                           ) : (
-                            <Badge variant="outline">{sourceLabel(l.attributedSource)}</Badge>
+                            <Badge variant="outline">{sourceLabel(l.displaySource ?? l.attributedSource)}</Badge>
                           )}
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground max-w-[140px] truncate">
@@ -1143,17 +1172,27 @@ export default function LeadsPage() {
                           {l.revenueCents ? fmtMoney(l.revenueCents) : "—"}
                         </TableCell>
                         <TableCell className="text-xs">
-                          {l.converted ? (
-                            <Badge>Converted</Badge>
-                          ) : l.missedOpen ? (
-                            <Badge variant="destructive">Missed</Badge>
-                          ) : l.qualified ? (
-                            <span className="text-muted-foreground">
-                              Qualified{l.qualifiedManual ? " ✱" : ""}
-                            </span>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {l.converted ? (
+                              <Badge>Converted</Badge>
+                            ) : l.missedOpen ? (
+                              <Badge variant="destructive">Missed</Badge>
+                            ) : l.qualified ? (
+                              <span className="text-muted-foreground">
+                                Qualified{l.qualifiedManual ? " ✱" : ""}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                            {l.latestAiScore != null ? (
+                              <span
+                                title={`AI call handling ${l.latestAiScore}/10${l.latestAiVerdict ? ` — ${l.latestAiVerdict.replace(/_/g, " ")}` : ""}`}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${l.latestAiScore >= 8 ? "bg-green-100 text-green-800" : l.latestAiScore >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}
+                              >
+                                {l.latestAiScore}/10
+                              </span>
+                            ) : null}
+                          </div>
                         </TableCell>
                       </TableRow>
                       {expandedId === l.id && (

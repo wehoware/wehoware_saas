@@ -172,8 +172,22 @@ async function getSources() {
 async function syncSource(source) {
   const token = await getAccessToken(source.creds);
   const dateTo = new Date();
-  const dateFrom = source.lastSyncTo
-    ? new Date(source.lastSyncTo.getTime() - OVERLAP_MS)
+  // Incremental watermark — env sources have no persistent config, but the
+  // call rows themselves carry one: the newest ingested startTime. Without
+  // this every sync re-pulled and re-upserted the full 30-day window
+  // (~1000 rows), blowing the lambda timeout before correlation ever ran.
+  let watermark = null;
+  if (!source.lastSyncTo) {
+    const newest = await prisma.wehowareCallEvent.findFirst({
+      where: { clientId: source.clientId },
+      orderBy: { startTime: "desc" },
+      select: { startTime: true },
+    });
+    watermark = newest?.startTime || null;
+  }
+  const anchor = source.lastSyncTo || watermark;
+  const dateFrom = anchor
+    ? new Date(anchor.getTime() - OVERLAP_MS)
     : new Date(dateTo.getTime() - DEFAULT_LOOKBACK_MS);
 
   const records = await fetchCallLog(token, { dateFrom, dateTo, scope: source.callLogScope });

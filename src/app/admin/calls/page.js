@@ -45,6 +45,7 @@ import {
   Download,
   Banknote,
   Star,
+  MessageCircle,
 } from "lucide-react";
 import {
   BarChart,
@@ -404,48 +405,60 @@ function LifetimeStrip({ phone, email }) {
   );
 }
 
-function InteractionNote({ interactionId, note, onSaveNote }) {
-  const [editing, setEditing] = useState(false);
+function InteractionComments({ interactionId, thread, onAddComment, onDeleteComment }) {
+  const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const start = () => { setDraft(note?.text || ""); setEditing(true); };
-  const save = async () => {
+  const comments = Array.isArray(thread) ? thread : (thread?.text ? [thread] : []);
+  const count = comments.length;
+  const post = async () => {
+    if (!draft.trim()) return;
     setSaving(true);
-    await onSaveNote(interactionId, draft);
+    await onAddComment(interactionId, draft);
+    setDraft("");
     setSaving(false);
-    setEditing(false);
   };
   return (
     <div className="mt-1.5" onClick={(e) => e.stopPropagation()}>
-      {note && !editing ? (
-        <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs">
-          <div className="flex items-start justify-between gap-2">
-            <div className="whitespace-pre-wrap text-amber-900">{note.text}</div>
-            <button type="button" onClick={start} className="shrink-0 text-[10px] underline text-amber-700 hover:text-amber-900">edit</button>
-          </div>
-          <div className="mt-0.5 text-[10px] text-amber-600">{note.author} · {fmtDateTime(note.updatedAt)}</div>
-        </div>
-      ) : null}
-      {!note && !editing ? (
-        <button type="button" onClick={start} className="text-[11px] text-muted-foreground underline decoration-dotted hover:text-foreground">
-          + add note
-        </button>
-      ) : null}
-      {editing ? (
-        <div className="rounded-md border bg-background p-2">
-          <textarea
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            rows={2}
-            placeholder="Note for the team — flag wrong numbers, follow-up promises, coaching moments…"
-            className="w-full resize-y rounded border border-input bg-transparent px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-          />
-          <div className="mt-1 flex gap-2 justify-end">
-            <button type="button" onClick={() => setEditing(false)} className="text-[11px] text-muted-foreground hover:text-foreground">cancel</button>
-            {note ? <button type="button" onClick={async () => { setSaving(true); await onSaveNote(interactionId, ""); setSaving(false); setEditing(false); }} className="text-[11px] text-red-500 hover:text-red-700">delete</button> : null}
-            <button type="button" onClick={save} disabled={saving} className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background disabled:opacity-50">
-              {saving ? "saving…" : "save note"}
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className={`inline-flex items-center gap-1 text-[11px] ${count ? "text-amber-700 font-medium" : "text-muted-foreground"} hover:text-foreground`}
+      >
+        <MessageCircle className="h-3 w-3" />
+        {count ? `${count} comment${count > 1 ? "s" : ""}` : "comment"}
+        <span className="text-[9px]">{open ? "▲" : "▼"}</span>
+      </button>
+      {open ? (
+        <div className="mt-1.5 rounded-md border bg-muted/30 p-2 space-y-2">
+          {count === 0 ? (
+            <div className="text-[11px] text-muted-foreground italic">No comments yet — start the thread for the team.</div>
+          ) : (
+            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+              {comments.map((c) => (
+                <div key={c.id || c.createdAt} className="rounded-md border border-amber-200/70 bg-amber-50 px-2.5 py-1.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="whitespace-pre-wrap text-amber-950">{c.text}</div>
+                    {onDeleteComment && c.id ? (
+                      <button type="button" onClick={() => onDeleteComment(interactionId, c.id)} title="Delete comment" className="shrink-0 text-[10px] text-amber-500 hover:text-red-600">×</button>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-amber-600">{c.author} · {fmtDateTime(c.createdAt || c.updatedAt)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-1.5 items-end">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); post(); } }}
+              rows={1}
+              placeholder="Write a comment… (Enter to post, Shift+Enter for newline)"
+              className="flex-1 resize-y rounded border border-input bg-background px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            <button type="button" onClick={post} disabled={saving || !draft.trim()} className="rounded bg-foreground px-2 py-1 text-[11px] font-medium text-background disabled:opacity-40 shrink-0">
+              {saving ? "…" : "post"}
             </button>
           </div>
         </div>
@@ -454,7 +467,7 @@ function InteractionNote({ interactionId, note, onSaveNote }) {
   );
 }
 
-function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onSaveNote }) {
+function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onAddComment, onDeleteComment }) {
   const icon = (r) => r.kind === "form"
     ? <FileText className="h-3.5 w-3.5 text-blue-500 shrink-0" />
     : r.direction === "Outbound"
@@ -536,7 +549,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onSav
                 </div>
               ) : null}
               {r.kind !== "form" ? <CallAnalysisPanel r={r} /> : null}
-              <InteractionNote interactionId={r.id} note={notes?.[r.id]} onSaveNote={onSaveNote} />
+              <InteractionComments interactionId={r.id} thread={notes?.[r.id]} onAddComment={addComment} onDeleteComment={deleteComment} />
             </div>
           </div>
         ))}
@@ -817,19 +830,36 @@ export default function LeadsPage() {
     if (data?.notesMap) setNotes((prev) => (JSON.stringify(prev) === JSON.stringify(data.notesMap) ? prev : data.notesMap));
   }, [data?.notesMap]);
 
-  const saveNote = async (interactionId, text) => {
-    // optimistic
+  const addComment = async (interactionId, text) => {
+    const optimistic = { id: `tmp-${Date.now()}`, text: text.trim(), author: "you", createdAt: new Date().toISOString() };
     setNotes((prev) => {
+      const cur = prev[interactionId];
+      const arr = Array.isArray(cur) ? cur : (cur?.text ? [cur] : []);
+      return { ...prev, [interactionId]: [...arr, optimistic] };
+    });
+    try {
+      const res = await fetch("/api/v1/leads/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interactionId, text }),
+      });
+      const out = await res.json();
+      if (out?.thread) setNotes((prev) => ({ ...prev, [interactionId]: out.thread }));
+    } catch { /* next refetch corrects */ }
+  };
+
+  const deleteComment = async (interactionId, commentId) => {
+    setNotes((prev) => {
+      const arr = (Array.isArray(prev[interactionId]) ? prev[interactionId] : []).filter((c) => c.id !== commentId);
       const next = { ...prev };
-      if (text.trim()) next[interactionId] = { text: text.trim(), author: "you", updatedAt: new Date().toISOString() };
-      else delete next[interactionId];
+      if (arr.length) next[interactionId] = arr; else delete next[interactionId];
       return next;
     });
     try {
       await fetch("/api/v1/leads/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ interactionId, text }),
+        body: JSON.stringify({ interactionId, commentId, remove: true }),
       });
     } catch { /* next refetch corrects */ }
   };
@@ -1291,7 +1321,7 @@ export default function LeadsPage() {
                             </button>
                             <span>{l.displayName || "Unknown"}</span>
                             {(l.interactions || []).some((r) => notes[r.id]) ? (
-                              <span className="inline-flex items-center rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800" title="Has team notes">note</span>
+                              <span className="inline-flex items-center rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800" title="Has team comments">comment</span>
                             ) : null}
                           </div>
                           {(l.displayPhone || l.displayEmail) && (
@@ -1353,7 +1383,7 @@ export default function LeadsPage() {
                       {expandedId === l.id && (
                         <TableRow>
                           <TableCell colSpan={9} className="bg-muted/30">
-                            <GroupTimeline lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} notes={notes} onSaveNote={saveNote} />
+                            <GroupTimeline lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} notes={notes} onAddComment={addComment} onDeleteComment={deleteComment} />
                           </TableCell>
                         </TableRow>
                       )}

@@ -404,7 +404,57 @@ function LifetimeStrip({ phone, email }) {
   );
 }
 
-function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
+function InteractionNote({ interactionId, note, onSaveNote }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const start = () => { setDraft(note?.text || ""); setEditing(true); };
+  const save = async () => {
+    setSaving(true);
+    await onSaveNote(interactionId, draft);
+    setSaving(false);
+    setEditing(false);
+  };
+  return (
+    <div className="mt-1.5" onClick={(e) => e.stopPropagation()}>
+      {note && !editing ? (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div className="whitespace-pre-wrap text-amber-900">{note.text}</div>
+            <button type="button" onClick={start} className="shrink-0 text-[10px] underline text-amber-700 hover:text-amber-900">edit</button>
+          </div>
+          <div className="mt-0.5 text-[10px] text-amber-600">{note.author} · {fmtDateTime(note.updatedAt)}</div>
+        </div>
+      ) : null}
+      {!note && !editing ? (
+        <button type="button" onClick={start} className="text-[11px] text-muted-foreground underline decoration-dotted hover:text-foreground">
+          + add note
+        </button>
+      ) : null}
+      {editing ? (
+        <div className="rounded-md border bg-background p-2">
+          <textarea
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            rows={2}
+            placeholder="Note for the team — flag wrong numbers, follow-up promises, coaching moments…"
+            className="w-full resize-y rounded border border-input bg-transparent px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+          <div className="mt-1 flex gap-2 justify-end">
+            <button type="button" onClick={() => setEditing(false)} className="text-[11px] text-muted-foreground hover:text-foreground">cancel</button>
+            {note ? <button type="button" onClick={async () => { setSaving(true); await onSaveNote(interactionId, ""); setSaving(false); setEditing(false); }} className="text-[11px] text-red-500 hover:text-red-700">delete</button> : null}
+            <button type="button" onClick={save} disabled={saving} className="rounded bg-foreground px-2 py-0.5 text-[11px] font-medium text-background disabled:opacity-50">
+              {saving ? "saving…" : "save note"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onSaveNote }) {
   const icon = (r) => r.kind === "form"
     ? <FileText className="h-3.5 w-3.5 text-blue-500 shrink-0" />
     : r.direction === "Outbound"
@@ -486,6 +536,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified }) {
                 </div>
               ) : null}
               {r.kind !== "form" ? <CallAnalysisPanel r={r} /> : null}
+              <InteractionNote interactionId={r.id} note={notes?.[r.id]} onSaveNote={onSaveNote} />
             </div>
           </div>
         ))}
@@ -760,6 +811,28 @@ export default function LeadsPage() {
       return incoming;
     });
   }, [data?.favoriteKeys]);
+
+  const [notes, setNotes] = useState({});
+  useEffect(() => {
+    if (data?.notesMap) setNotes((prev) => (JSON.stringify(prev) === JSON.stringify(data.notesMap) ? prev : data.notesMap));
+  }, [data?.notesMap]);
+
+  const saveNote = async (interactionId, text) => {
+    // optimistic
+    setNotes((prev) => {
+      const next = { ...prev };
+      if (text.trim()) next[interactionId] = { text: text.trim(), author: "you", updatedAt: new Date().toISOString() };
+      else delete next[interactionId];
+      return next;
+    });
+    try {
+      await fetch("/api/v1/leads/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interactionId, text }),
+      });
+    } catch { /* next refetch corrects */ }
+  };
 
   const toggleFavorite = async (lead) => {
     if (!lead.favKey) return;
@@ -1217,6 +1290,9 @@ export default function LeadsPage() {
                               <Star className={`h-3.5 w-3.5 ${favorites.has(l.favKey) ? "fill-amber-400 text-amber-400" : ""}`} />
                             </button>
                             <span>{l.displayName || "Unknown"}</span>
+                            {(l.interactions || []).some((r) => notes[r.id]) ? (
+                              <span className="inline-flex items-center rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800" title="Has team notes">note</span>
+                            ) : null}
                           </div>
                           {(l.displayPhone || l.displayEmail) && (
                             <div className="text-xs text-muted-foreground">{l.displayEmail || `+${l.displayPhone}`}</div>
@@ -1277,7 +1353,7 @@ export default function LeadsPage() {
                       {expandedId === l.id && (
                         <TableRow>
                           <TableCell colSpan={9} className="bg-muted/30">
-                            <GroupTimeline lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} />
+                            <GroupTimeline lead={l} onToggleQualified={toggleQualified} onResetQualified={resetQualified} notes={notes} onSaveNote={saveNote} />
                           </TableCell>
                         </TableRow>
                       )}

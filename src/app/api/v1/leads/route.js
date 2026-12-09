@@ -286,6 +286,12 @@ const merged = [
     try { favoriteKeys = JSON.parse(favRow?.settingValue || "[]"); } catch { favoriteKeys = []; }
     const favSet = new Set(favoriteKeys);
 
+    const notesRow = await prisma.wehowareSetting.findUnique({
+      where: { clientId_settingKey: { clientId, settingKey: "lead_notes" } },
+    }).catch(() => null);
+    let notesMap = {};
+    try { notesMap = JSON.parse(notesRow?.settingValue || "{}"); } catch { notesMap = {}; }
+
     let groups = groupInteractions(merged);
 
     const directionParam = url.searchParams.get("direction");
@@ -402,6 +408,7 @@ const merged = [
       campaignPerf,
       keywordPerf,
       favoriteKeys,
+      notesMap,
       leads: items,
       page,
       limit,

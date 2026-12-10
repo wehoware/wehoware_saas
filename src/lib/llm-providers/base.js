@@ -99,11 +99,14 @@ export function createProvider(config) {
      * @returns {OpenAI}
      */
     createClient(apiKey, timeoutMs) {
+      const extraHeaders =
+        typeof config.extraHeaders === "function" ? config.extraHeaders() : config.extraHeaders;
       return new OpenAI({
         baseURL: baseUrl,
         apiKey,
         timeout: timeoutMs || 30000,
         maxRetries: 0,
+        ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
       });
     },
 

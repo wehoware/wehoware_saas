@@ -914,6 +914,42 @@ export default function LeadsPage() {
     } catch { /* next refetch corrects */ }
   };
 
+  const [report, setReport] = useState(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const generateReport = async () => {
+    setReportBusy(true);
+    setReport(null);
+    try {
+      let from, to;
+      if (customRange) {
+        ({ start: from, end: to } = dateInputRangeInTz(customFrom, customTo, BUSINESS_TZ));
+      } else {
+        to = new Date();
+        if (days === 0) from = startOfDayInTz(new Date(), BUSINESS_TZ);
+        else from = startOfDayMinusDaysInTz(new Date(), days - 1, BUSINESS_TZ);
+      }
+      const res = await fetch("/api/v1/leads/report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: from?.toISOString(), to: to?.toISOString(),
+          direction, line, status, source, type,
+          campaign: campaign !== "all" ? campaign : undefined,
+          keyword: keyword !== "all" ? keyword : undefined,
+          favorite: favOnly || undefined,
+        }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok && out?.ok) setReport(out);
+      else if (out?.needsConfig) toast.error("AI report needs the private-AI env vars in Amplify — same config as Analyze now");
+      else toast.error(out?.error || "Report generation failed");
+    } catch {
+      toast.error("Report generation failed");
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   const toggleFavorite = async (lead) => {
     if (!lead.favKey) return;
     // optimistic flip
@@ -1137,6 +1173,15 @@ export default function LeadsPage() {
           </Select>
           <button
             type="button"
+            onClick={generateReport}
+            disabled={reportBusy}
+            title="AI operations report over the current filters"
+            className="h-8 px-2.5 inline-flex items-center gap-1 rounded-md border border-purple-300 bg-purple-50 text-purple-700 text-xs font-medium hover:bg-purple-100 disabled:opacity-50"
+          >
+            {reportBusy ? "analyzing…" : "✦ AI report"}
+          </button>
+          <button
+            type="button"
             onClick={() => { setPage(1); setFavOnly(!favOnly); }}
             title="Show favorites only"
             className={`h-8 w-8 inline-flex items-center justify-center rounded-md border transition-colors ${favOnly ? "bg-amber-100 border-amber-300 text-amber-600" : "bg-background text-muted-foreground hover:text-amber-500"}`}
@@ -1198,6 +1243,47 @@ export default function LeadsPage() {
       </div>
 
       {/* Summary cards */}
+      {report?.report ? (
+        <div className="mb-6 rounded-xl border border-purple-200 bg-gradient-to-b from-purple-50/60 to-white p-5 shadow-sm">
+          <div className="flex items-start justify-between gap-3 mb-3">
+            <div>
+              <div className="text-sm font-semibold text-purple-900">✦ AI operations report</div>
+              <div className="text-[11px] text-muted-foreground">
+                {report.stats?.totalLeads} leads · {report.stats?.totalInteractions} interactions · {report.stats?.analyzedInteractions} AI-analyzed
+                {report.stats?.avgScore != null ? ` · avg handling ${report.stats.avgScore}/10` : ""}
+                {report.stats?.converted ? ` · ${report.stats.converted} converted` : ""}
+                {" — scoped to your current filters"}
+              </div>
+            </div>
+            <button type="button" onClick={() => setReport(null)} className="text-muted-foreground hover:text-foreground text-xs">✕</button>
+          </div>
+          {report.report.headline ? (
+            <div className="mb-4 rounded-lg bg-purple-100/70 border border-purple-200 px-3 py-2 text-sm font-medium text-purple-950">
+              {report.report.headline}
+            </div>
+          ) : null}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            {[
+              ["What went well", report.report.what_went_well, "text-green-800", "bg-green-50 border-green-200"],
+              ["What needs improvement", report.report.what_needs_improvement, "text-red-800", "bg-red-50 border-red-200"],
+              ["Sales team actions", report.report.sales_team_actions, "text-blue-800", "bg-blue-50 border-blue-200"],
+              ["Shop team actions", report.report.shop_team_actions, "text-indigo-800", "bg-indigo-50 border-indigo-200"],
+              ["Marketing team actions", report.report.marketing_team_actions, "text-amber-800", "bg-amber-50 border-amber-200"],
+              ["Notable calls", report.report.notable_calls, "text-slate-800", "bg-slate-50 border-slate-200"],
+            ].map(([title, items, color, box]) =>
+              Array.isArray(items) && items.length ? (
+                <div key={title} className={`rounded-lg border px-3 py-2.5 ${box}`}>
+                  <div className={`font-semibold mb-1.5 ${color}`}>{title}</div>
+                  <ul className="space-y-1 list-disc pl-4 text-foreground/90">
+                    {items.map((it, i) => <li key={i}>{it}</li>)}
+                  </ul>
+                </div>
+              ) : null
+            )}
+          </div>
+        </div>
+      ) : null}
+
       <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3 mb-6">
         {[
           { title: "Leads", value: summary.leads ?? 0, icon: Users, tint: "bg-blue-100 text-blue-700" },

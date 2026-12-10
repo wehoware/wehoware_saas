@@ -8,6 +8,8 @@
  *           only physically valid way to transcribe at zero cost.
  *   pass 2: qwen3.8-27b on the vLLM server reads the transcript and returns
  *           the analysis JSON: summary, verdict, and employee-quality signals.
+ *           Both directions are analyzed — outbound staff behavior matters
+ *           as much as inbound handling.
  *
  * Both services sit behind Cloudflare Access; requests authenticate with the
  * CF-Access-Client-Id/Secret service-token headers when configured.
@@ -151,7 +153,6 @@ export async function analyzeCallRecordings(clientId, accessToken, { limit = 5 }
   const pending = await prisma.wehowareCallEvent.findMany({
     where: {
       clientId,
-      direction: "Inbound",
       missedCall: false,
       aiAnalyzedAt: null,
       recordingUrl: { not: null },

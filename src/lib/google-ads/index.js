@@ -7,31 +7,33 @@
  * wehoware_ads_campaigns + wehoware_ads_campaign_daily.
  *
  * Env contract (Amplify):
- *   GOOGLE_ADS_DEVELOPER_TOKEN  — from Google Ads → Tools → API Center
  *   GOOGLE_ADS_CUSTOMER_ID      — 10 digits, dashes optional
  *   GOOGLE_ADS_REFRESH_TOKEN    — OAuth refresh token with adwords scope
- *   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — shared Google OAuth client
+ *   GOOGLE_ADS_CLIENT_ID / GOOGLE_ADS_CLIENT_SECRET — dedicated ads OAuth client
  *   GOOGLE_ADS_LOGIN_CUSTOMER_ID — optional MCC manager id
+ * (developer tokens sunset by Google — none needed)
  *
  * Until those are set every function degrades to { skipped: true } — the
  * feature ships dormant and lights up the moment credentials land.
  */
 
-const API_VERSION = "v18";
+const API_VERSION = "v23";
 
 function config() {
   const missing = [];
-  for (const k of ["GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CUSTOMER_ID", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]) {
+  // Developer tokens were sunset by Google — access is OAuth + Cloud-project
+  // scoped now. Dedicated ads OAuth client so the social-login client is
+  // never disturbed.
+  for (const k of ["GOOGLE_ADS_CUSTOMER_ID", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET"]) {
     if (!process.env[k]) missing.push(k);
   }
   return {
     missing,
-    devToken: process.env.GOOGLE_ADS_DEVELOPER_TOKEN,
     customerId: (process.env.GOOGLE_ADS_CUSTOMER_ID || "").replace(/-/g, ""),
     loginCustomerId: (process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID || "").replace(/-/g, "") || null,
     refreshToken: process.env.GOOGLE_ADS_REFRESH_TOKEN,
-    clientId: process.env.GOOGLE_CLIENT_ID,
-    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    clientId: process.env.GOOGLE_ADS_CLIENT_ID,
+    clientSecret: process.env.GOOGLE_ADS_CLIENT_SECRET,
   };
 }
 
@@ -56,7 +58,6 @@ async function getAccessToken(cfg) {
 async function gaql(cfg, token, query) {
   const headers = {
     Authorization: `Bearer ${token}`,
-    "developer-token": cfg.devToken,
     "Content-Type": "application/json",
   };
   if (cfg.loginCustomerId) headers["login-customer-id"] = cfg.loginCustomerId;
@@ -136,4 +137,98 @@ export async function syncAdsCampaigns(clientId, { days = 30 } = {}) {
     rows++;
   }
   return { campaigns: upserted, metricRows: rows };
+}
+
+/**
+ * syncGoogleCallTruth — the deterministic verification layer.
+ *
+ * Pulls Google's own call_view rows (calls dialed directly from ads — no
+ * inference whatsoever, Google itself routed them) and matches each one to
+ * our RingCentral call records by timestamp (±4 min), duration (±8 s) and
+ * caller area code. Matched rows are stamped attributionConfidence
+ * "verified" with campaign/ad-group evidence in rawPayload.googleCallTruth
+ * — this is the cross-check that separates real ad calls from the
+ * "Offline / GBP" guess-bucket.
+ */
+
+function parseGoogleDatetime(s, timeZone = "America/Toronto") {
+  const m = (s || "").match(/(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, se] = m.map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, mi, se);
+  const fmt = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const parts = Object.fromEntries(fmt.formatToParts(new Date(guess)).map((p) => [p.type, p.value]));
+  const wallAtGuess = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+  return new Date(guess - (wallAtGuess - guess));
+}
+
+export async function syncGoogleCallTruth(clientId, { days = 30 } = {}) {
+  const cfg = config();
+  if (cfg.missing.length) return { skipped: true, reason: `missing ${cfg.missing.join(", ")}` };
+
+  const { prisma } = await import("@/lib/prisma");
+  const token = await getAccessToken(cfg);
+
+  const fmtT = (d) => d.toISOString().slice(0, 19).replace("T", " ");
+  const since = fmtT(new Date(Date.now() - days * 86400000));
+  const until = fmtT(new Date(Date.now() + 3600000));
+  const rows = await gaql(cfg, token, `
+    SELECT call_view.type, call_view.call_status, call_view.call_duration_seconds,
+           call_view.caller_area_code, call_view.start_call_date_time,
+           campaign.name, campaign.id, ad_group.name, ad_group.id
+    FROM call_view
+    WHERE call_view.start_call_date_time BETWEEN '${since}' AND '${until}'
+    LIMIT 500
+  `);
+
+  if (!rows.length) return { ok: true, googleCalls: 0, matched: 0, note: "no call_view rows — is Call reporting ON?" };
+
+  const windowStart = new Date(Date.now() - (days + 1) * 86400000);
+  const calls = await prisma.wehowareCallEvent.findMany({
+    where: { clientId, direction: "Inbound", startTime: { gte: windowStart } },
+    select: { id: true, fromNumber: true, startTime: true, durationSec: true, attributedSource: true, attributionConfidence: true, rawPayload: true },
+  });
+
+  let matched = 0, alreadyVerified = 0;
+  const unmatched = [];
+  for (const r of rows) {
+    const cv = r.callView || {};
+    const gStart = parseGoogleDatetime(cv.startCallDateTime) || new Date(NaN);
+    if (isNaN(gStart)) continue;
+    const gDur = parseInt(cv.callDurationSeconds || "0", 10);
+    const area = (cv.callerAreaCode || "").replace(/^0+/, "");
+
+    const hit = calls.find((c) => {
+      const dt = Math.abs(new Date(c.startTime) - gStart) / 1000;
+      if (dt > 240) return false;
+      if (gDur && c.durationSec != null && Math.abs(c.durationSec - gDur) > 8) return false;
+      if (area && c.fromNumber && !c.fromNumber.replace(/\D/g, "").includes(area)) return false;
+      return true;
+    });
+
+    if (!hit) { unmatched.push({ at: cv.startCallDateTime, dur: gDur, area }); continue; }
+    if (hit.attributionConfidence === "verified") { alreadyVerified++; continue; }
+
+    const truth = {
+      googleCallTruth: {
+        campaign: r.campaign?.name || null,
+        campaignId: r.campaign?.id || null,
+        adGroup: r.adGroup?.name || null,
+        type: cv.type || null,
+        googleStart: cv.startCallDateTime || null,
+        status: cv.callStatus || null,
+      },
+    };
+    await prisma.wehowareCallEvent.update({
+      where: { id: hit.id },
+      data: {
+        attributedSource: "google_ads",
+        attributionConfidence: "verified",
+        rawPayload: { ...(hit.rawPayload && typeof hit.rawPayload === "object" ? hit.rawPayload : {}), ...truth },
+      },
+    });
+    matched++;
+  }
+
+  return { ok: true, googleCalls: rows.length, matched, alreadyVerified, unmatched: unmatched.length, unmatchedSample: unmatched.slice(0, 10) };
 }

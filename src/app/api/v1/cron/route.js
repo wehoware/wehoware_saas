@@ -25,6 +25,7 @@ import {
 } from "@/lib/cron-jobs/social-media";
 import { runRingCentralCallSync } from "@/lib/ringcentral";
 import { runSeoAgentDispatcher } from "@/lib/seo-agent/dispatcher";
+import { syncGoogleCallTruth, syncAdsCampaigns } from "@/lib/google-ads";
 import { runSeoAutoApplyDispatcher } from "@/lib/seo-agent/apply-suggestions";
 
 const CRON_SECRET = process.env.CRON_SECRET;
@@ -39,6 +40,16 @@ const JOB_HANDLERS = {
   ringcentral_call_sync: runRingCentralCallSync,
   seo_agent_dispatch: runSeoAgentDispatcher,
   seo_auto_apply: runSeoAutoApplyDispatcher,
+  google_call_truth_sync: async () => {
+    const clientId = process.env.GOOGLE_ADS_WEHOWARE_CLIENT_ID || process.env.RINGCENTRAL_WEHOWARE_CLIENT_ID;
+    if (!clientId) return { skipped: true, reason: "no client id env" };
+    return syncGoogleCallTruth(clientId, { days: 30 });
+  },
+  google_ads_campaign_sync: async () => {
+    const clientId = process.env.GOOGLE_ADS_WEHOWARE_CLIENT_ID || process.env.RINGCENTRAL_WEHOWARE_CLIENT_ID;
+    if (!clientId) return { skipped: true, reason: "no client id env" };
+    return syncAdsCampaigns(clientId, { days: 30 });
+  },
 };
 
 export async function POST(request) {

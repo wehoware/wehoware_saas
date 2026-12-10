@@ -75,14 +75,12 @@ async function downloadRecording(url, accessToken) {
 // the faster-whisper-server contract).
 async function transcribe(audioBuffer) {
   const base = process.env.WHISPER_BASE_URL.replace(/\/$/, "");
-  const form = new FormData();
-  form.append("file", new Blob([audioBuffer], { type: "audio/mpeg" }), "recording.mp3");
-  form.append("model", WHISPER_MODEL);
-  form.append("response_format", "json");
+  // raw-bytes contract — the endpoint is our own CPU whisper server,
+  // no multipart parsing on either side (kills a whole dependency-fragility class)
   const res = await fetch(`${base}/v1/audio/transcriptions`, {
     method: "POST",
-    headers: privateHeaders(),
-    body: form,
+    headers: privateHeaders({ "Content-Type": "application/octet-stream" }),
+    body: audioBuffer,
     signal: AbortSignal.timeout(240000),
   });
   if (!res.ok) {

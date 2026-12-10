@@ -36,7 +36,12 @@ const MIN_DURATION_SEC = 20;
 const MAX_TRANSCRIPT_CHARS = 4000;
 
 function privateHeaders(extra = {}) {
-  const headers = { ...extra };
+  const headers = {
+    // Cloudflare bot-fight (error 1010) kills non-browser signatures before
+    // any auth runs — a browser UA is required for machine traffic to pass.
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    ...extra,
+  };
   if (process.env.CF_ACCESS_CLIENT_ID) headers["CF-Access-Client-Id"] = process.env.CF_ACCESS_CLIENT_ID;
   if (process.env.CF_ACCESS_CLIENT_SECRET) headers["CF-Access-Client-Secret"] = process.env.CF_ACCESS_CLIENT_SECRET;
   return headers;
@@ -77,9 +82,10 @@ async function transcribe(audioBuffer) {
   const base = process.env.WHISPER_BASE_URL.replace(/\/$/, "");
   // raw-bytes contract — the endpoint is our own CPU whisper server,
   // no multipart parsing on either side (kills a whole dependency-fragility class)
+  const whisperAuth = process.env.WHISPER_API_KEY ? { Authorization: `Bearer ${process.env.WHISPER_API_KEY}` } : {};
   const res = await fetch(`${base}/v1/audio/transcriptions`, {
     method: "POST",
-    headers: privateHeaders({ "Content-Type": "application/octet-stream" }),
+    headers: privateHeaders({ "Content-Type": "application/octet-stream", ...whisperAuth }),
     body: audioBuffer,
     signal: AbortSignal.timeout(240000),
   });

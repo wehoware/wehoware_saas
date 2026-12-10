@@ -275,12 +275,40 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
 function CallAnalysisPanel({ r }) {
   const [queued, setQueued] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [fresh, setFresh] = useState(null);
   const hasAnalysis = Boolean(r.aiAnalyzedAt);
   if (!r.recordingUrl && !hasAnalysis) return null;
   const d = r.aiDetails || {};
   const score = typeof d.score === "number" ? d.score : null;
   const goods = Array.isArray(d.goods) ? d.goods.filter(Boolean) : [];
   const bads = Array.isArray(d.bads) ? d.bads.filter(Boolean) : [];
+
+  const analyzeNow = async (e) => {
+    e.stopPropagation();
+    setAnalyzing(true);
+    try {
+      const res = await fetch("/api/v1/calls/analyze-now", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callEventId: r.id }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok && out?.ok) {
+        setFresh(out);
+        toast.success("Analysis complete");
+      } else if (res.status === 202) {
+        setQueued(true);
+        toast.success("Queued — instant analysis needs the private-AI env vars; the worker picks it up next cycle");
+      } else {
+        toast.error(out?.error || "Analysis failed");
+      }
+    } catch {
+      toast.error("Analysis failed");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
 
   const reanalyze = async (e) => {
     e.stopPropagation();
@@ -358,7 +386,29 @@ function CallAnalysisPanel({ r }) {
           ) : null}
         </>
       ) : (
-        <div className="text-muted-foreground text-[11px]">{queued ? "re-analysis queued…" : "AI analysis pending — runs automatically within ~15 min"}</div>
+        <div className="flex items-center gap-2 flex-wrap">
+          {fresh ? (
+            <div className="text-xs">
+              <span className="font-medium text-green-700">Analyzed just now:</span>{" "}
+              <span className="text-foreground">{fresh.summary || fresh.verdict}</span>{" "}
+              <span className="text-muted-foreground text-[10px]">(verdict: {fresh.verdict} — full detail after next refresh)</span>
+            </div>
+          ) : (
+            <>
+              <span className="text-muted-foreground text-[11px]">{queued ? "re-analysis queued…" : "AI analysis pending — runs automatically within ~15 min"}</span>
+              {r.recordingUrl && !queued ? (
+                <button
+                  type="button"
+                  onClick={analyzeNow}
+                  disabled={analyzing}
+                  className="rounded border border-blue-300 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                >
+                  {analyzing ? "analyzing… (up to ~90s)" : "Analyze now"}
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
       )}
     </div>
   );

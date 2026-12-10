@@ -207,3 +207,48 @@ export async function analyzeCallRecordings(clientId, accessToken, { limit = 5 }
 
   return { analyzed, pending: pending.length, errors: errors.length ? errors : undefined };
 }
+
+/**
+ * Analyze one specific call immediately — the on-demand path behind the
+ * dashboard's "Analyze now" button. Same two-pass pipeline as the batch
+ * worker; transcribes regardless of direction since a human explicitly asked.
+ */
+export async function analyzeOneCall(callEventId, accessToken) {
+  const missing = configMissing();
+  if (missing.length) return { skipped: true, reason: `private AI not configured — missing ${missing.join(", ")}` };
+
+  const call = await prisma.wehowareCallEvent.findUnique({ where: { id: callEventId } });
+  if (!call) return { error: "call not found" };
+  if (!call.recordingUrl) return { error: "no recording on this call" };
+  if ((call.durationSec || 0) < MIN_DURATION_SEC && !call.recordingUrl) {
+    return { error: `too short to analyze (${call.durationSec || 0}s)` };
+  }
+
+  const audio = await downloadRecording(call.recordingUrl, accessToken);
+  if (!audio) return { error: "recording audio unavailable" };
+  if (audio.length > MAX_AUDIO_BYTES) return { error: "recording too large" };
+
+  const transcript = await transcribe(audio);
+  const result = await analyzeTranscript(transcript);
+  const VALID = typeof VALID_VERDICTS !== "undefined" ? VALID_VERDICTS : new Set(["booked","estimate_requested","price_shopping","status_check","spam","vendor","other"]);
+  const verdict = VALID.has(result.verdict) ? result.verdict : "other";
+
+  await prisma.wehowareCallEvent.update({
+    where: { id: call.id },
+    data: {
+      transcript: transcript.slice(0, 6000),
+      aiSummary: typeof result.summary === "string" ? result.summary.slice(0, 500) : null,
+      aiVerdict: verdict,
+      aiAnalyzedAt: new Date(),
+      aiDetails: {
+        confidence: typeof result.confidence === "number" ? result.confidence : null,
+        outcomeDetail: typeof result.outcome_detail === "string" ? result.outcome_detail.slice(0, 200) : "",
+        offeredBooking: result.offered_booking === true,
+        employeeNote: typeof result.employee_note === "string" ? result.employee_note.slice(0, 300) : "",
+      },
+    },
+  });
+
+  return { ok: true, verdict, summary: result.summary };
+}
+

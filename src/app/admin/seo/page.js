@@ -21,6 +21,7 @@ import { LlmProviderManager } from '@/components/seo/LlmProviderManager';
 import { SeoAnalyser } from '@/components/seo/SeoAnalyser';
 import AnalyserSettings from '@/components/seo/AnalyserSettings';
 import AnalyserDashboard from '@/components/seo/AnalyserDashboard';
+import SeoAgentAutomation from '@/components/seo/SeoAgentAutomation';
 
 const defaultGlobalSettings = {
   site_title: '',
@@ -221,6 +222,7 @@ export default function SEOPage() {
           <TabsTrigger value="analyser">Analyser</TabsTrigger>
           <TabsTrigger value="analyser-dashboard">Dashboard</TabsTrigger>
           <TabsTrigger value="analyser-settings">Settings</TabsTrigger>
+          <TabsTrigger value="automation">Automation</TabsTrigger>
           <TabsTrigger value="llm">LLM Providers</TabsTrigger>
         </TabsList>
 
@@ -371,6 +373,9 @@ export default function SEOPage() {
           <AnalyserSettings />
         </TabsContent>
 
+        <TabsContent value="automation" className="space-y-4">
+          <SeoAgentAutomation />
+        </TabsContent>
         <TabsContent value="llm" className="space-y-4">
           <LlmProviderManager />
         </TabsContent>

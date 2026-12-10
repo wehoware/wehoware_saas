@@ -82,6 +82,8 @@ model WehowareClient {
   seoAnalyserIssues  WehowareSeoAnalyserIssue[]
   seoAnalyserSuggestions WehowareSeoAnalyserSuggestion[]
   seoAnalyserLogs    WehowareSeoAnalyserLog[]
+  seoAgentSetting    WehowareSeoAgentSetting?
+  seoContentJobs     WehowareSeoContentJob[]
   crmContacts        WehowareCrmContact[]
   crmPipelines       WehowareCrmPipeline[]
   crmActivities      WehowareCrmActivity[]
@@ -3151,4 +3153,68 @@ model WehowareAdsCampaignDaily {
 
   @@unique([campaignId, date])
   @@map("wehoware_ads_campaign_daily")
+}
+
+model WehowareSeoAgentSetting {
+  id                   String   @id @default(uuid()) @db.VarChar(36)
+  clientId             String   @unique @map("client_id") @db.VarChar(36)
+  enabled              Boolean  @default(false)
+  postsPerWeek         Int      @default(3) @map("posts_per_week")
+  contentAutonomy      String   @default("draft_only") @map("content_autonomy") @db.VarChar(30)
+  onpageAutonomy       String   @default("suggest") @map("onpage_autonomy") @db.VarChar(30)
+  internalLinkAutonomy String   @default("suggest") @map("internal_link_autonomy") @db.VarChar(30)
+  brandVoice           String?  @map("brand_voice") @db.Text
+  bannedPhrases        Json?    @map("banned_phrases")
+  seedKeywords         Json?    @map("seed_keywords")
+  serviceAreas         Json?    @map("service_areas")
+  publishDays          Json?    @map("publish_days")
+  publishHour          Int      @default(9) @map("publish_hour")
+  minQualityScore      Int      @default(70) @map("min_quality_score")
+  maxPostsPerDay       Int      @default(1) @map("max_posts_per_day")
+  notifyEmail          String?  @map("notify_email") @db.VarChar(255)
+  notifyOnDraftReady   Boolean  @default(true) @map("notify_on_draft_ready")
+  approvalReminderHours Int     @default(48) @map("approval_reminder_hours")
+  targetWordCountMin   Int      @default(900) @map("target_word_count_min")
+  targetWordCountMax   Int      @default(1400) @map("target_word_count_max")
+  includeFaq           Boolean  @default(true) @map("include_faq")
+  includeCta           Boolean  @default(true) @map("include_cta")
+  ctaHeading           String?  @map("cta_heading") @db.VarChar(255)
+  ctaBody              String?  @map("cta_body") @db.Text
+  ctaButtonText        String?  @map("cta_button_text") @db.VarChar(100)
+  blogCategoryId       String?  @map("blog_category_id") @db.VarChar(36)
+  includeInternalLinks Boolean  @default(true) @map("include_internal_links")
+  maxInternalLinksPerPost Int   @default(3) @map("max_internal_links_per_post")
+  bannedTopics         Json?    @map("banned_topics")
+  useAnalyserKeywords  Boolean  @default(true) @map("use_analyser_keywords")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  client               WehowareClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@map("wehoware_seo_agent_settings")
+}
+
+model WehowareSeoContentJob {
+  id             String    @id @default(uuid()) @db.VarChar(36)
+  clientId       String    @map("client_id") @db.VarChar(36)
+  status         String    @default("queued") @db.VarChar(30)
+  topic          String    @db.VarChar(500)
+  brief          Json?
+  targetKeywords Json?     @map("target_keywords")
+  qualityScore   Int?      @map("quality_score")
+  qualityReport  Json?     @map("quality_report")
+  blogId         String?   @map("blog_id") @db.VarChar(36)
+  autonomyMode   String    @default("draft_only") @map("autonomy_mode") @db.VarChar(30)
+  error          String?   @db.Text
+  tokensUsed     Int       @default(0) @map("tokens_used")
+  approvedBy     String?   @map("approved_by") @db.VarChar(36)
+  approvedAt     DateTime? @map("approved_at")
+  rejectedReason String?   @map("rejected_reason") @db.Text
+  publishedAt    DateTime? @map("published_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  client         WehowareClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, status])
+  @@index([clientId, createdAt])
+  @@map("wehoware_seo_content_jobs")
 }

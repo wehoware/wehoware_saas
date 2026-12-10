@@ -49,6 +49,8 @@ function makeEmptyStore() {
     wehowareSeoAnalyserSuggestion: [],
     wehowareSeoAnalyserLog: [],
     wehowareSeoAnalyserSetting: [],
+    wehowareSeoAgentSetting: [],
+    wehowareSeoContentJob: [],
   };
 }
 
@@ -532,6 +534,21 @@ function makeModel(key) {
       store[key].push(created);
       return applyInclude(clone(created), include, key);
     },
+    async groupBy({ by, where, _count } = {}) {
+      const rows = store[key].filter((r) => matchesWhere(r, where));
+      const groups = new Map();
+      for (const row of rows) {
+        const gk = by.map((f) => String(row[f])).join("\u0001");
+        if (!groups.has(gk)) groups.set(gk, { key: by.map((f) => row[f]), count: 0 });
+        groups.get(gk).count += 1;
+      }
+      return [...groups.values()].map((g) => {
+        const out = {};
+        by.forEach((f, i) => { out[f] = g.key[i]; });
+        if (_count?._all) out._count = { _all: g.count };
+        return out;
+      });
+    },
     async delete({ where }) {
       const idx = store[key].findIndex((r) => matchesWhere(r, where));
       if (idx === -1) {
@@ -617,6 +634,8 @@ export const prisma = {
   wehowareSeoAnalyserSuggestion: makeModel("wehowareSeoAnalyserSuggestion"),
   wehowareSeoAnalyserLog: makeModel("wehowareSeoAnalyserLog"),
   wehowareSeoAnalyserSetting: makeModel("wehowareSeoAnalyserSetting"),
+  wehowareSeoAgentSetting: makeModel("wehowareSeoAgentSetting"),
+  wehowareSeoContentJob: makeModel("wehowareSeoContentJob"),
 
   async $queryRaw(strings, ...values) {
     // Simplified mock for the lowStock query

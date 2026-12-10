@@ -24,6 +24,8 @@ import {
   socialInboxSyncJob,
 } from "@/lib/cron-jobs/social-media";
 import { runRingCentralCallSync } from "@/lib/ringcentral";
+import { runSeoAgentDispatcher } from "@/lib/seo-agent/dispatcher";
+import { runSeoAutoApplyDispatcher } from "@/lib/seo-agent/apply-suggestions";
 
 const CRON_SECRET = process.env.CRON_SECRET;
 
@@ -35,6 +37,8 @@ const JOB_HANDLERS = {
   recover_stuck_publishing: recoverStuckPublishing,
   social_inbox_sync: socialInboxSyncJob,
   ringcentral_call_sync: runRingCentralCallSync,
+  seo_agent_dispatch: runSeoAgentDispatcher,
+  seo_auto_apply: runSeoAutoApplyDispatcher,
 };
 
 export async function POST(request) {

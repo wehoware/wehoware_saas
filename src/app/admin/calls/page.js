@@ -23,6 +23,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   PhoneCall,
   MousePointerClick,
@@ -46,6 +48,7 @@ import {
   Banknote,
   Star,
   MessageCircle,
+  ListFilter,
 } from "lucide-react";
 import {
   BarChart,
@@ -889,12 +892,12 @@ export default function LeadsPage() {
       if (type !== "all") params.set("type", type);
       if (direction !== "all") params.set("direction", direction);
       if (line !== "all") params.set("line", line);
-      if (status !== "all") params.set("status", status);
+      if (status !== "all" && type !== "form") params.set("status", status);
       if (flag !== "all") params.set("flag", flag);
       if (source !== "all") params.set("source", source);
       if (campaign !== "all") params.set("campaign", campaign);
       if (keyword !== "all") params.set("keyword", keyword);
-      if (verdict !== "all") params.set("verdict", verdict);
+      if (verdict !== "all" && type !== "form") params.set("verdict", verdict);
       if (favOnly) params.set("favorite", "true");
       if (q) params.set("q", q);
       const res = await fetch(`/api/v1/leads?${params}`);
@@ -1142,7 +1145,7 @@ export default function LeadsPage() {
   const hasFilters = applied.type !== "all" || applied.direction !== "all" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
   const clearFilters = () => {
     setCampaign("all"); setKeyword("all"); setFavOnly(false);
-    setType("all"); setDirection("Inbound"); setLine("all"); setStatus("all"); setFlag("all"); setSource("all");
+    setType("all"); setDirection("all"); setLine("all"); setStatus("all"); setFlag("all"); setVerdict("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
   const onFilter = (setter) => (v) => { setter(v); };
@@ -1201,7 +1204,31 @@ export default function LeadsPage() {
       .slice(0, 8);
   }, [summary]);
 
-  // Custom-built for RapidFix Auto only — other clients get a polite wall
+  // Canonical ordering for the grouped multi-filter — serialized state stays
+// deterministic so the draft-vs-applied dirty check never false-fires.
+const RESULT_OPTIONS = [["answered", "Answered"], ["missed", "Missed"]];
+const STAGE_OPTIONS = [["qualified", "Qualified"], ["converted", "Converted"]];
+const VERDICT_OPTIONS = [
+  ["booked", "Booked"],
+  ["estimate_requested", "Estimate requested"],
+  ["price_shopping", "Price shopping"],
+  ["status_check", "Existing customer"],
+  ["wrong_number", "Wrong number"],
+  ["spam", "Spam"],
+  ["vendor", "Vendor"],
+];
+// Stored as comma-joined strings in canonical order; "all" is the empty set.
+// OR within a section, AND across sections — matches the server's split logic.
+const toggleMulti = (current, canonical, val) => {
+  const sel = new Set(current === "all" ? [] : current.split(",").filter(Boolean));
+  if (sel.has(val)) sel.delete(val); else sel.add(val);
+  const ordered = canonical.map(([k]) => k).filter((k) => sel.has(k));
+  return ordered.length ? ordered.join(",") : "all";
+};
+const multiHas = (current, val) => current !== "all" && current.split(",").includes(val);
+const multiCount = (...vals) => vals.reduce((a, v) => a + (v === "all" ? 0 : v.split(",").filter(Boolean).length), 0);
+
+// Custom-built for RapidFix Auto only — other clients get a polite wall
   // instead of a dashboard shaped around someone else's business.
   if (!authLoading && activeClient && activeClient.id !== RAPIDFIX_CLIENT_ID) {
     return (
@@ -1322,16 +1349,7 @@ export default function LeadsPage() {
               <SelectItem value="other">Other / unregistered</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={status} onValueChange={onFilter(setStatus)} disabled={type === "form"}>
-            <SelectTrigger className="h-8 w-[115px] text-xs bg-background">
-              <SelectValue placeholder="Result" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All results</SelectItem>
-              <SelectItem value="answered">Answered</SelectItem>
-              <SelectItem value="missed">Missed</SelectItem>
-            </SelectContent>
-          </Select>
+
           <Select value={source} onValueChange={onFilter(setSource)}>
             <SelectTrigger className="h-8 w-[150px] text-xs bg-background">
               <SelectValue placeholder="Source" />
@@ -1341,32 +1359,62 @@ export default function LeadsPage() {
               {SOURCE_OPTIONS.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
             </SelectContent>
           </Select>
-          <Select value={flag} onValueChange={onFilter(setFlag)}>
-            <SelectTrigger className="h-8 w-[115px] text-xs bg-background">
-              <SelectValue placeholder="Stage" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All stages</SelectItem>
-              <SelectItem value="qualified">Qualified</SelectItem>
-              <SelectItem value="converted">Converted</SelectItem>
-            </SelectContent>
-          </Select>
-          <Select value={verdict} onValueChange={onFilter(setVerdict)} disabled={type === "form"}>
-            <SelectTrigger className="h-8 w-[150px] text-xs bg-background">
-              <SelectValue placeholder="AI verdict" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All verdicts</SelectItem>
-              <SelectItem value="booked">Booked</SelectItem>
-              <SelectItem value="estimate_requested">Estimate requested</SelectItem>
-              <SelectItem value="price_shopping">Price shopping</SelectItem>
-              <SelectItem value="status_check">Existing customer</SelectItem>
-              <SelectItem value="wrong_number">Wrong number</SelectItem>
-              <SelectItem value="spam">Spam</SelectItem>
-              <SelectItem value="vendor">Vendor</SelectItem>
-              <SelectItem value="other">Other</SelectItem>
-            </SelectContent>
-          </Select>
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="h-8 inline-flex items-center gap-1.5 rounded-md border bg-background px-2.5 text-xs font-medium hover:bg-accent/50 transition-colors"
+              >
+                <ListFilter className="h-3.5 w-3.5 text-muted-foreground" />
+                Filter leads
+                {multiCount(status, flag, verdict) > 0 ? (
+                  <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">
+                    {multiCount(status, flag, verdict)}
+                  </span>
+                ) : null}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-60 p-3">
+              {[
+                { title: "Result", opts: RESULT_OPTIONS, val: status, setter: setStatus, callOnly: true },
+                { title: "Stage", opts: STAGE_OPTIONS, val: flag, setter: setFlag, callOnly: false },
+                { title: "AI verdict", opts: VERDICT_OPTIONS, val: verdict, setter: setVerdict, callOnly: true },
+              ].map((sec) => {
+                const off = sec.callOnly && type === "form";
+                return (
+                  <div key={sec.title} className="mb-2.5 last:mb-0">
+                    <div className={`text-[10px] font-semibold uppercase tracking-wide mb-1 ${off ? "text-muted-foreground/50" : "text-muted-foreground"}`}>
+                      {sec.title}{off ? " — calls only" : ""}
+                    </div>
+                    <div className="grid grid-cols-1 gap-0.5">
+                      {sec.opts.map(([k, label]) => {
+                        const on = multiHas(sec.val, k);
+                        return (
+                          <label
+                            key={k}
+                            className={`flex items-center gap-2 rounded px-1.5 py-1 text-xs select-none ${
+                              off ? "opacity-40 pointer-events-none" : "cursor-pointer hover:bg-accent/60"
+                            }`}
+                          >
+                            <Checkbox
+                              checked={on}
+                              disabled={off}
+                              onCheckedChange={() => sec.setter(toggleMulti(sec.val, sec.opts, k))}
+                              className="h-3.5 w-3.5"
+                            />
+                            {label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+              <div className="border-t pt-2 mt-1 text-[10px] text-muted-foreground leading-snug">
+                Any match within a section · must fit every section. Nothing checked = no filter.
+              </div>
+            </PopoverContent>
+          </Popover>
           <Select value={campaign} onValueChange={onFilter(setCampaign)}>
             <SelectTrigger className="h-8 w-[170px] text-xs bg-background">
               <SelectValue placeholder="Campaign" />

@@ -72,8 +72,12 @@ export const POST = withAuth(async (request) => {
     if (direction === "Outbound") groups = groups.filter((g) => g.pureOutbound);
     else if (direction === "Inbound") groups = groups.filter((g) => !g.pureOutbound);
     if (line && line !== "all") groups = groups.filter((g) => g.interactions.some((r) => r.kind === "call" && (r.line || "other") === line));
-    if (status === "missed") groups = groups.filter((g) => g.counts.missed > 0);
-    else if (status === "answered") groups = groups.filter((g) => g.counts.inbound > 0);
+    const statusSel = String(status || "").split(",").filter(Boolean);
+    if (statusSel.length) {
+      groups = groups.filter((g) => statusSel.some((s) =>
+        s === "missed" ? g.counts.missed > 0 : s === "answered" ? g.counts.inbound > 0 : false
+      ));
+    }
     if (type === "call") groups = groups.filter((g) => g.counts.calls > 0);
     else if (type === "form") groups = groups.filter((g) => g.counts.forms > 0);
     if (source && source !== "all") groups = groups.filter((g) => (g.displaySource || "") === source);

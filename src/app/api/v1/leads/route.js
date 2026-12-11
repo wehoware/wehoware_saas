@@ -172,9 +172,11 @@ export const GET = withAuth(async (request) => {
     const directionAgg = url.searchParams.get("direction");
     if (directionAgg === "Inbound") aggAnd.push({ direction: "Inbound" });
     else if (directionAgg === "Outbound") aggAnd.push({ direction: "Outbound" });
-    const statusAgg = url.searchParams.get("status");
-    if (statusAgg === "missed") aggAnd.push({ missedCall: true });
-    else if (statusAgg === "answered") aggAnd.push({ missedCall: false });
+    const statusAggSel = (url.searchParams.get("status") || "").split(",").filter(Boolean);
+    // Row-level every call is either missed or not — selecting both constrains
+    // nothing, so only a lone selection tightens the aggregates.
+    if (statusAggSel.includes("missed") && !statusAggSel.includes("answered")) aggAnd.push({ missedCall: true });
+    else if (statusAggSel.includes("answered") && !statusAggSel.includes("missed")) aggAnd.push({ missedCall: false });
     const callAggWhere = aggAnd.length ? { ...callWhere, AND: aggAnd } : callWhere;
     const sourceParam = url.searchParams.get("source");
     const webScope = sourceWebWhere(sourceParam);
@@ -314,9 +316,13 @@ const merged = [
       );
     }
 
-    const flagParam = url.searchParams.get("flag");
-    if (flagParam === "qualified") groups = groups.filter((g) => g.qualified);
-    else if (flagParam === "converted") groups = groups.filter((g) => g.converted);
+    // Multi-select aware: comma-separated values OR together within the group.
+    const flagSel = (url.searchParams.get("flag") || "").split(",").filter(Boolean);
+    if (flagSel.length) {
+      groups = groups.filter((g) => flagSel.some((f) =>
+        f === "qualified" ? g.qualified : f === "converted" ? g.converted : false
+      ));
+    }
 
     // Favorites + campaign/keyword are person-level filters, applied to groups.
     if (url.searchParams.get("favorite") === "true") {
@@ -327,16 +333,20 @@ const merged = [
     const keywordParam = (url.searchParams.get("keyword") || "").toLowerCase();
     if (keywordParam) groups = groups.filter((g) => (g.utmTerm || "").toLowerCase().includes(keywordParam));
 
-    const statusParam = url.searchParams.get("status");
-    if (statusParam === "missed") groups = groups.filter((g) => g.counts.missed > 0);
-    else if (statusParam === "answered") groups = groups.filter((g) => g.counts.inbound > g.counts.missed);
+    const statusSel = (url.searchParams.get("status") || "").split(",").filter(Boolean);
+    if (statusSel.length) {
+      groups = groups.filter((g) => statusSel.some((s) =>
+        s === "missed" ? g.counts.missed > 0 : s === "answered" ? g.counts.inbound > g.counts.missed : false
+      ));
+    }
 
     // Verdict filter — AI classification with manual override layered on.
     // Person-level: anyone with at least one matching call interaction.
-    const verdictParam = url.searchParams.get("verdict");
-    if (verdictParam) {
+    const verdictSel = (url.searchParams.get("verdict") || "").split(",").filter(Boolean);
+    if (verdictSel.length) {
+      const wanted = new Set(verdictSel);
       groups = groups.filter((g) =>
-        (g.interactions || []).some((r) => r.kind === "call" && (r.effectiveVerdict || r.aiVerdict) === verdictParam)
+        (g.interactions || []).some((r) => r.kind === "call" && wanted.has(r.effectiveVerdict || r.aiVerdict))
       );
     }
 

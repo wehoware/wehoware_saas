@@ -29,7 +29,7 @@ const PROVIDER_REGISTRY = {
  * Default provider order (by priority).
  * When a client has no DB-configured priorities, this order is used.
  */
-const DEFAULT_PRIORITY = ["openrouter", "wehoware"];
+const DEFAULT_PRIORITY = ["wehoware", "openrouter"];
 
 /**
  * Ensure all provider rows exist for a client in the database.

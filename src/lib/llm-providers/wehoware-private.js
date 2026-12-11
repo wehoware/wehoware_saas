@@ -10,14 +10,15 @@ import { createProvider } from "./base.js";
 const wehowarePrivateConfig = {
   name: "wehoware",
   displayName: "Wehoware Private AI",
-  baseUrl: process.env.WEHOWARE_AI_BASE_URL || "https://ai.wehoware.ca/v1",
+  baseUrl: process.env.WEHOWARE_AI_BASE_URL || "https://vllm.wehoware.ca/v1",
   apiKeyEnv: "WEHOWARE_AI_API_KEY",
   // Must match the served model name on the vLLM server — verify with
   // GET /v1/models after any server upgrade. Overridable per-client in the
   // DB (provider settings) or globally via WEHOWARE_DEFAULT_ANALYSIS_MODEL.
-  analysisModel: "qwen3.8-27b",
-  suggestionModel: "qwen3.8-27b",
-  maxTokens: 4096,
+  analysisModel: "qwen4-35b-a3b",
+  suggestionModel: "qwen4-35b-a3b",
+  maxTokens: 12288, // qwen4-35b-a3b is a reasoning model — reasoning tokens
+  // consume the same budget as output tokens; 4k truncates real posts,
   freeQuota: null,
   signupUrl: null,
   // ai.wehoware.ca sits behind Cloudflare Access. Machine-to-machine calls

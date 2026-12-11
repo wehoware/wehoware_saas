@@ -8,6 +8,7 @@
 import { prisma } from "@/lib/prisma";
 import { callLLM } from "@/lib/llm-providers/index";
 import { parseJsonResponse } from "@/lib/llm-providers/json-sanitizer";
+import { researchHotTopics, formatResearchForPrompt } from "./research.js";
 
 export function slugify(text) {
   return String(text || "")
@@ -31,10 +32,11 @@ function stripHtml(html) {
  * deterministic rotation topic if the LLM fails.
  */
 export async function pickTopic(clientId, settings) {
+  // ALL previous blog titles — no cap. Repetition is the enemy of daily
+  // publishing; titles are tiny rows, so we can afford the full history.
   const recent = await prisma.wehowareBlog.findMany({
     where: { clientId },
     orderBy: { createdAt: "desc" },
-    take: 30,
     select: { title: true },
   });
   const recentTitles = recent.map((b) => b.title);
@@ -62,7 +64,18 @@ export async function pickTopic(clientId, settings) {
 
   const bannedTopics = (settings.bannedTopics || []).map((t) => String(t).toLowerCase());
 
+  const research = await researchHotTopics(settings, client);
+  const researchBlock = formatResearchForPrompt(research);
+
+  const today = new Date();
+  const dateStr = today.toISOString().slice(0, 10);
+  const month = today.toLocaleString("en", { month: "long" });
+
   const prompt = `You are planning the next blog post for a local business.
+
+Today is ${dateStr} (${month}). Choose a topic that is timely for right now —
+seasonal needs, weather-driven problems, upcoming holidays or deadlines a
+local customer would be searching about THIS week. Timely beats generic.
 
 Business: ${client?.name || "unknown"}${client?.industry ? ` (${client.industry})` : ""}
 Seed keywords: ${JSON.stringify(seeds)}
@@ -73,7 +86,8 @@ ${recentTitles.map((t) => `- ${t}`).join("\n") || "(none yet)"}
 Choose ONE new blog topic that:
 - Targets a search query a local customer would actually type
 - Is specific (seasonal, problem-focused, or service+location), not generic
-- Does not duplicate any recent title${bannedTopics.length ? `
+- Does not duplicate any recent title
+${researchBlock}${bannedTopics.length ? `
 - MUST NOT involve any of these banned topics: ${bannedTopics.join(", ")}` : ""}
 
 Respond with valid JSON only:

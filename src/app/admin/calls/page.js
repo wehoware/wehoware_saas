@@ -1485,7 +1485,7 @@ export default function LeadsPage() {
                   {leads.map((l) => (
                     <Fragment key={`${l.kind}-${l.id}`}>
                       <TableRow
-                        className="cursor-pointer"
+                        className={`cursor-pointer ${l.latestAiVerdict === "wrong_number" ? "bg-zinc-100/70 hover:bg-zinc-100" : ""}`}
                         onClick={() => setExpandedId(expandedId === l.id ? null : l.id)}
                       >
                         <TableCell className="w-8 pr-0">
@@ -1566,6 +1566,9 @@ export default function LeadsPage() {
                         </TableCell>
                         <TableCell className="text-xs">
                           <div className="flex items-center gap-1.5 flex-wrap">
+                            {l.latestAiVerdict === "wrong_number" ? (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-zinc-700 text-white" title="Wrong number — not a real lead, excluded from analysis">wrong #</span>
+                            ) : null}
                             {l.converted ? (
                               <Badge>Converted</Badge>
                             ) : l.missedOpen ? (
@@ -1577,7 +1580,7 @@ export default function LeadsPage() {
                             ) : (
                               <span className="text-muted-foreground">—</span>
                             )}
-                            {l.latestAiScore != null ? (
+                            {l.latestAiScore != null && l.latestAiVerdict !== "wrong_number" ? (
                               <span
                                 title={`AI call handling ${l.latestAiScore}/10${l.latestAiVerdict ? ` — ${l.latestAiVerdict.replace(/_/g, " ")}` : ""}`}
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${l.latestAiScore >= 8 ? "bg-green-100 text-green-800" : l.latestAiScore >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}

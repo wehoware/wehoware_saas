@@ -162,6 +162,13 @@ export function groupInteractions(items) {
         const v = calls.filter((c) => c.aiVerdict || c.aiDetails?.verdictOverride);
         return v.length ? (v[v.length - 1].aiDetails?.verdictOverride || v[v.length - 1].aiVerdict) : null;
       })(),
+      // Noise-only people: every analyzed call is spam/wrong-number/vendor.
+      // They are not leads — excluded from qualified funnel math downstream.
+      noiseOnly: (() => {
+        const analyzed = calls.filter((c) => c.aiDetails?.verdictOverride || c.aiVerdict);
+        if (!analyzed.length) return false;
+        return analyzed.every((c) => ["spam", "wrong_number", "vendor"].includes(c.aiDetails?.verdictOverride || c.aiVerdict));
+      })(),
       repeatClicks: clicks >= 2,
       missedOpen,
       pureOutbound: inbound.length === 0 && forms.length === 0,

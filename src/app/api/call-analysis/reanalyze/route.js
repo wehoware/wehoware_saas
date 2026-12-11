@@ -38,6 +38,20 @@ export const POST = withAuth(async (request) => {
     return NextResponse.json({ ok: true, queued: ids.length });
   }
 
+  // Retro-split mode: re-queue spam-verdict rows so the upgraded prompt can
+  // separate innocent wrong numbers from actual junk.
+  if (body?.onlySpam === true) {
+    const rows = await prisma.wehowareCallEvent.findMany({
+      where: { clientId, aiVerdict: "spam", aiAnalyzedAt: { not: null } },
+      select: { id: true },
+    });
+    const ids = rows.map((r) => r.id);
+    if (ids.length) {
+      await prisma.wehowareCallEvent.updateMany({ where: { id: { in: ids } }, data: { aiAnalyzedAt: null } });
+    }
+    return NextResponse.json({ ok: true, queued: ids.length });
+  }
+
   const id = body?.callEventId;
   if (!id || typeof id !== "string") {
     return NextResponse.json({ error: "callEventId required" }, { status: 400 });

@@ -3218,3 +3218,20 @@ model WehowareSeoContentJob {
   @@index([clientId, createdAt])
   @@map("wehoware_seo_content_jobs")
 }
+
+model WehowareFollowup {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  clientId     String   @map("client_id") @db.VarChar(36)
+  favKey       String   @map("fav_key") @db.VarChar(120)
+  reason       String   @db.VarChar(40)
+  sourceCallId String?  @map("source_call_id") @db.VarChar(36)
+  status       String   @default("pending") @db.VarChar(20)
+  dueDate      DateTime @default(now()) @map("due_date")
+  outcome      String?  @db.VarChar(40)
+  note         String?  @db.Text
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@index([clientId, status, dueDate])
+  @@map("wehoware_followups")
+}

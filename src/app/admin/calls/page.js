@@ -268,6 +268,84 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
 
 
 
+// Follow-ups worklist — the daily habit surface. Items are auto-suggested
+// from call signals (missed calls, unbooked estimates, broken callbacks);
+// humans only dispose. Dispositions persist server-side; no_answer snoozes
+// to tomorrow because persistence is what follow-up means.
+function FollowupsPanel({ onClose }) {
+  const [items, setItems] = useState(null);
+  const [dormant, setDormant] = useState(false);
+  const [busyKey, setBusyKey] = useState(null);
+
+  const load = async () => {
+    try {
+      const res = await fetch("/api/v1/leads/followups");
+      const out = await res.json().catch(() => ({}));
+      if (res.ok && out?.ok) {
+        setItems(out.items || []);
+        setDormant(Boolean(out.dormant));
+      } else {
+        setItems([]);
+      }
+    } catch { setItems([]); }
+  };
+  useEffect(() => { load(); }, []);
+
+  const dispose = async (item, outcome) => {
+    setBusyKey(item.favKey + outcome);
+    try {
+      const res = await fetch("/api/v1/leads/followups", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: item.virtual ? undefined : item.id, favKey: item.favKey, outcome, reason: item.reason, sourceCallId: item.sourceCallId }),
+      });
+      if (!res.ok) throw new Error();
+      toast.success({ booked: "Marked booked — nice close", spoke_no_luck: "Logged — no luck this time", no_answer: "No answer — back on tomorrow's list", not_worth_it: "Dismissed" }[outcome] || "Done");
+      await load();
+    } catch { toast.error("Update failed"); }
+    setBusyKey(null);
+  };
+
+  const btn = "px-1.5 py-0.5 rounded text-[10px] font-medium border disabled:opacity-50";
+  return (
+    <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2">
+      <div className="flex items-center gap-2">
+        <span className="text-sm font-semibold">Today's follow-ups</span>
+        <span className="text-xs text-muted-foreground">{items ? `${items.length} open` : "loading…"}</span>
+        <button type="button" onClick={onClose} className="ml-auto text-xs underline text-muted-foreground hover:text-foreground">close</button>
+      </div>
+      {dormant ? (
+        <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded p-2">
+          Follow-up storage table is not created yet — run <code>npx prisma db push</code> once, then this activates. Suggestions still show below where computable.
+        </div>
+      ) : null}
+      {!items ? null : items.length === 0 ? (
+        <div className="text-xs text-muted-foreground py-2">Nobody needs a follow-up right now — the list rebuilds itself from yesterday's missed calls, unbooked estimates, and broken call-back promises.</div>
+      ) : (
+        <div className="space-y-1.5">
+          {items.map((it) => (
+            <div key={it.favKey} className="flex flex-wrap items-center gap-2 rounded-md border bg-background p-2 text-xs">
+              <div className="min-w-[160px]">
+                <div className="font-medium">{it.name || (it.phone ? `+${it.phone}` : it.favKey)}</div>
+                {it.name && it.phone ? <div className="text-muted-foreground text-[10px]">+{it.phone}</div> : null}
+              </div>
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${it.reason === "missed_call" ? "bg-red-100 text-red-700" : it.reason === "unbooked_estimate" ? "bg-amber-100 text-amber-800" : it.reason === "callback_promised" ? "bg-blue-100 text-blue-700" : "bg-muted text-muted-foreground"}`}>{it.label}</span>
+              {it.verdict ? <span className="text-muted-foreground text-[10px]">{String(it.verdict).replace(/_/g, " ")}</span> : null}
+              {it.summary ? <span className="text-muted-foreground italic truncate max-w-[280px]" title={it.summary}>{it.summary}</span> : null}
+              <div className="ml-auto flex items-center gap-1">
+                <button type="button" disabled={busyKey} onClick={() => dispose(it, "booked")} className={`${btn} bg-green-100 text-green-800 border-green-300 hover:bg-green-200`}>booked</button>
+                <button type="button" disabled={busyKey} onClick={() => dispose(it, "spoke_no_luck")} className={`${btn} bg-muted hover:bg-muted/70`}>spoke — no luck</button>
+                <button type="button" disabled={busyKey} onClick={() => dispose(it, "no_answer")} className={`${btn} bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100`} title="Stays on the list, due tomorrow">no answer → tomorrow</button>
+                <button type="button" disabled={busyKey} onClick={() => dispose(it, "not_worth_it")} className={`${btn} text-muted-foreground hover:text-foreground`}>dismiss</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Compact per-call AI panel: audio playback + a 1-10 handling score + what
 // was good/bad/how to improve — deliberately terse, written for a busy owner
 // scanning whether staff handle calls properly. Handles prompt-v1 data
@@ -576,6 +654,24 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onAdd
             {lead.qualified ? "Unmark" : "Mark qualified"}
           </button>
         )}
+        {lead.favKey ? (
+          <button
+            type="button"
+            onClick={async (e) => {
+              e.stopPropagation();
+              try {
+                const res = await fetch("/api/v1/leads/followups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ favKey: lead.favKey }) });
+                const out = await res.json().catch(() => ({}));
+                if (res.ok) toast.success(out?.already ? "Already on the follow-up list" : "Added to follow-ups");
+                else toast.error("Could not add");
+              } catch { toast.error("Could not add"); }
+            }}
+            className="underline text-blue-600 hover:text-blue-800"
+            title="Add this person to the follow-up worklist"
+          >
+            + follow-up
+          </button>
+        ) : null}
         {lead.qualifiedManual && onResetQualified && (
           <button type="button" onClick={(e) => { e.stopPropagation(); onResetQualified(lead); }} className="underline text-muted-foreground hover:text-foreground">
             Reset to auto
@@ -956,6 +1052,14 @@ export default function LeadsPage() {
 
   const [report, setReport] = useState(null);
   const [reportBusy, setReportBusy] = useState(false);
+  const [fuOpen, setFuOpen] = useState(false);
+  const [fuCount, setFuCount] = useState(0);
+  useEffect(() => {
+    if (!activeClient) return;
+    fetch("/api/v1/leads/followups").then((r) => r.json()).then((o) => {
+      if (o?.ok) setFuCount(o.dueNow ?? (o.items || []).length);
+    }).catch(() => {});
+  }, [activeClient, fuOpen]);
   const generateReport = async () => {
     const { days, customFrom, customTo, type, direction, line, status, source, campaign, keyword, favOnly } = applied;
     const customRange = Boolean(customFrom && customTo);
@@ -1121,6 +1225,15 @@ export default function LeadsPage() {
               {syncing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <PhoneCall className="h-4 w-4 mr-2" />}
               {syncing ? "Syncing…" : "Sync now"}
             </Button>
+            <button
+              type="button"
+              onClick={() => setFuOpen(!fuOpen)}
+              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md border text-xs font-medium transition-colors ${fuOpen ? "bg-blue-600 text-white border-blue-600" : "bg-background hover:bg-muted"}`}
+              title="Daily follow-up worklist — yesterday's missed calls, unbooked estimates, broken call-backs"
+            >
+              Follow-ups
+              {fuCount > 0 ? <span className={`px-1.5 rounded-full text-[10px] font-bold ${fuOpen ? "bg-white text-blue-700" : "bg-red-600 text-white"}`}>{fuCount}</span> : null}
+            </button>
             <Button size="sm" variant="ghost" className="h-8 text-xs" title="Re-queue AI analysis for calls scored before the scoring upgrade" onClick={async () => {
               try {
                 const res = await fetch("/api/call-analysis/reanalyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ allUnscored: true }) });
@@ -1315,6 +1428,8 @@ export default function LeadsPage() {
       </div>
 
       {/* Summary cards */}
+      {fuOpen ? <FollowupsPanel onClose={() => setFuOpen(false)} /> : null}
+
       {report?.report ? (
         <div className="mb-6 rounded-xl border border-purple-200 bg-gradient-to-b from-purple-50/60 to-white p-5 shadow-sm">
           <div className="flex items-start justify-between gap-3 mb-3">

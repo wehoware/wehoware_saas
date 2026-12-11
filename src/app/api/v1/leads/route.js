@@ -343,7 +343,8 @@ const merged = [
     // Group-level funnel counts — one person counts once regardless of how
     // many interactions they have. (Row-level SQL counts would inflate the
     // funnel past 100%, since a repeat caller has many qualified rows.)
-    const qualifiedGroups = groups.filter((g) => g.qualified).length;
+    const qualifiedGroups = groups.filter((g) => g.qualified && !g.noiseOnly).length;
+    const noiseOnlyGroups = groups.filter((g) => g.noiseOnly).length;
     const convertedGroups = groups.filter((g) => g.converted).length;
     const groupsTotal = groups.length;
     const items = groups.slice((page - 1) * limit, page * limit);
@@ -390,6 +391,7 @@ const merged = [
       summary: {
         leads: groupsTotal, // unique people, not interactions
         qualifiedLeads: qualifiedGroups,
+        noiseOnlyLeads: noiseOnlyGroups,
         convertedLeads: convertedGroups,
         calls: callsTotal,
         callsIn,

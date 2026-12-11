@@ -826,7 +826,7 @@ export default function LeadsPage() {
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [type, setType] = useState("all");
-  const [direction, setDirection] = useState("Inbound");
+  const [direction, setDirection] = useState("all");
   const [line, setLine] = useState("all");
   const [status, setStatus] = useState("all");
   const [flag, setFlag] = useState("all");
@@ -839,7 +839,7 @@ export default function LeadsPage() {
   // Staged filtering: inputs write draft state only; nothing refetches until
   // Apply. `applied` is the snapshot every data consumer reads — kills the
   // overlapping out-of-order fetch races that made numbers look inconsistent.
-  const FILTER_DEFAULTS = { days: 0, customFrom: "", customTo: "", type: "all", direction: "Inbound", line: "all", status: "all", flag: "all", source: "all", campaign: "all", keyword: "all", verdict: "all", favOnly: false };
+  const FILTER_DEFAULTS = { days: 0, customFrom: "", customTo: "", type: "all", direction: "all", line: "all", status: "all", flag: "all", source: "all", campaign: "all", keyword: "all", verdict: "all", favOnly: false };
   const [applied, setApplied] = useState(FILTER_DEFAULTS);
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
@@ -1137,7 +1137,7 @@ export default function LeadsPage() {
   const draftSnapshot = { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, verdict, favOnly };
   const filtersDirty = JSON.stringify(draftSnapshot) !== JSON.stringify(applied);
   const applyFilters = () => { setApplied({ ...draftSnapshot }); setPage(1); };
-  const hasFilters = applied.type !== "all" || applied.direction !== "Inbound" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
+  const hasFilters = applied.type !== "all" || applied.direction !== "all" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
   const clearFilters = () => {
     setCampaign("all"); setKeyword("all"); setFavOnly(false);
     setType("all"); setDirection("Inbound"); setLine("all"); setStatus("all"); setFlag("all"); setSource("all");

@@ -113,6 +113,7 @@ export async function generateNow(clientId, { trigger = "manual" } = {}) {
         primaryKeywords,
         primaryKeyword: primaryKeywords[0] || "",
         secondaryKeywords: topicInfo.secondaryKeywords || [],
+        focusAreas: topicInfo.focusAreas || [],
         searchIntent: topicInfo.searchIntent,
         trigger,
       },
@@ -146,6 +147,7 @@ export async function executeJob(jobId) {
       primaryKeywords,
       primaryKeyword: primaryKeywords[0] || "",
       secondaryKeywords: job.brief?.secondaryKeywords || (job.targetKeywords || []).slice(primaryKeywords.length),
+      focusAreas: job.brief?.focusAreas || [],
       searchIntent: job.brief?.searchIntent || "informational",
     };
 
@@ -154,6 +156,36 @@ export async function executeJob(jobId) {
     const gate = qualityGate(draft, topicInfo, settings, existingTitles);
     const linked = await injectInternalLinks(job.clientId, draft, topicInfo, settings);
     const finalHtml = linked.contentHtml;
+
+    // Content-uniqueness gate — word-shingle similarity vs recent posts.
+    // Catches near-duplicate bodies even when titles differ. Above the
+    // threshold the post is treated as gate-failed: never auto-published,
+    // flagged in the report for human review.
+    let maxSimilarity = 0;
+    let similarityBlocked = false;
+    try {
+      const { contentSimilarity } = await import("./keywords.js");
+      const recentBodies = await prisma.wehowareBlog.findMany({
+        where: { clientId: job.clientId },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+        select: { content: true },
+      });
+      for (const row of recentBodies) {
+        const sim = contentSimilarity(finalHtml, row.content);
+        if (sim > maxSimilarity) maxSimilarity = sim;
+      }
+      similarityBlocked = maxSimilarity >= 0.5;
+    } catch { /* similarity is best-effort */ }
+    if (similarityBlocked) {
+      gate.passed = false;
+      gate.checks.push({
+        name: "content_uniqueness",
+        ok: false,
+        weight: 30,
+        detail: `too similar to an existing post (${(maxSimilarity * 100).toFixed(0)}% overlap)`,
+      });
+    }
 
     const slug = await uniqueSlug(job.clientId, slugify(draft.title));
     const words = gate.words || 0;
@@ -222,6 +254,8 @@ export async function executeJob(jobId) {
           words,
           internalLinks: linked.links,
           checks: gate.checks,
+          maxSimilarity: Math.round(maxSimilarity * 1000) / 1000,
+          similarityBlocked,
           autoPublishSuppressed:
             settings.contentAutonomy === "full_auto" && !gate.passed,
         },

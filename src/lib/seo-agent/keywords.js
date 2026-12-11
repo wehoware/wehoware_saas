@@ -27,6 +27,7 @@ export const KEYWORD_DEFAULTS = {
   primaryPerPost: 1,
   secondaryPerPost: 2,
   mixing: "strict",
+  areasPerPost: 1,
 };
 
 function cleanList(arr, cap = 200) {
@@ -66,6 +67,7 @@ export function parseKeywordConfig(raw) {
     cfg.primaryPerPost = clampInt(raw.primaryPerPost, 1, 3, KEYWORD_DEFAULTS.primaryPerPost);
     cfg.secondaryPerPost = clampInt(raw.secondaryPerPost, 0, 6, KEYWORD_DEFAULTS.secondaryPerPost);
     cfg.mixing = MIXING_MODES.includes(raw.mixing) ? raw.mixing : "strict";
+    cfg.areasPerPost = clampInt(raw.areasPerPost, 1, 5, KEYWORD_DEFAULTS.areasPerPost);
     return cfg;
   }
   return cfg;
@@ -84,6 +86,7 @@ export function normalizeKeywordConfigForSave(raw) {
     primaryPerPost: cfg.primaryPerPost,
     secondaryPerPost: cfg.secondaryPerPost,
     mixing: cfg.mixing,
+    areasPerPost: cfg.areasPerPost,
   };
 }
 
@@ -145,5 +148,51 @@ export function primariesFromJob(job) {
   if (brief && Array.isArray(brief.primaryKeywords)) return brief.primaryKeywords;
   if (brief?.primaryKeyword) return [brief.primaryKeyword];
   if (Array.isArray(job?.targetKeywords) && job.targetKeywords.length) return [job.targetKeywords[0]];
+  return [];
+}
+
+/**
+ * Pick the focus service area(s) for the next post, rotating through the
+ * configured list so posts spread coverage across locations before repeating.
+ * Fewer areas than needed → all of them, no error.
+ */
+export function selectAreasForPost(areas, count = 1, recentlyUsed = []) {
+  const list = Array.isArray(areas) ? areas.filter(Boolean) : [];
+  if (!list.length) return [];
+  const n = Math.min(Math.max(1, count), list.length);
+  const usedSet = new Set(recentlyUsed.map((a) => String(a).toLowerCase()));
+  const fresh = list.filter((a) => !usedSet.has(a.toLowerCase()));
+  const pool = fresh.length >= n ? fresh : list;
+  return sample(pool, n);
+}
+
+/**
+ * Word-shingle Jaccard similarity between two texts (0-1).
+ * 3-gram shingles: genuinely duplicated content scores high (>0.5),
+ * topically-related-but-distinct posts stay low (<0.2).
+ */
+export function contentSimilarity(textA, textB) {
+  const shingles = (t) => {
+    const words = String(t || "").toLowerCase().replace(/<[^>]+>/g, " ").split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+    const set = new Set();
+    for (let i = 0; i + 3 <= words.length; i++) {
+      set.add(words.slice(i, i + 3).join(" "));
+    }
+    return set;
+  };
+  const a = shingles(textA);
+  const b = shingles(textB);
+  if (!a.size || !b.size) return 0;
+  let intersection = 0;
+  for (const x of a) if (b.has(x)) intersection++;
+  return intersection / (a.size + b.size - intersection);
+}
+
+/**
+ * Areas a job focused on (for rotation bookkeeping).
+ */
+export function areasFromJob(job) {
+  const brief = job?.brief;
+  if (brief && Array.isArray(brief.focusAreas)) return brief.focusAreas;
   return [];
 }

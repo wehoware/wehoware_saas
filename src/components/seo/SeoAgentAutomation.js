@@ -104,6 +104,7 @@ export default function SeoAgentAutomation() {
   const [initialized, setInitialized] = useState(false);
   const [kwPrimaryText, setKwPrimaryText] = useState("");
   const [kwSecondaryText, setKwSecondaryText] = useState("");
+  const [areasText, setAreasText] = useState("");
 
   const load = useCallback(async () => {
     if (!activeClient?.id) return;
@@ -122,9 +123,11 @@ export default function SeoAgentAutomation() {
           kwPrimaryPerPost: isObj ? stored.primaryPerPost ?? 1 : 1,
           kwSecondaryPerPost: isObj ? stored.secondaryPerPost ?? 2 : 2,
           kwMixing: isObj ? stored.mixing ?? "strict" : "strict",
+          kwAreasPerPost: isObj ? stored.areasPerPost ?? 1 : 1,
         });
         setKwPrimaryText(kwTextFromStored(stored, "primary"));
         setKwSecondaryText(kwTextFromStored(stored, "secondary"));
+        setAreasText(Array.isArray(loaded?.serviceAreas) ? loaded.serviceAreas.join(", ") : "");
       }
       if (jRes.ok) {
         const data = await jRes.json();
@@ -160,12 +163,14 @@ export default function SeoAgentAutomation() {
       const secondary = parseCommaList(kwSecondaryText);
       const payload = {
         ...settings,
+        serviceAreas: parseCommaList(areasText),
         seedKeywords: {
           primary,
           secondary,
           primaryPerPost: Math.min(3, Math.max(1, num(settings.kwPrimaryPerPost, 1))),
           secondaryPerPost: Math.min(6, Math.max(0, num(settings.kwSecondaryPerPost, 2))),
           mixing: settings.kwMixing === "flexible" ? "flexible" : "strict",
+          areasPerPost: Math.min(5, Math.max(1, num(settings.kwAreasPerPost, 1))),
         },
       };
       const res = await fetch("/api/v1/seo-agent/settings", {
@@ -436,12 +441,21 @@ export default function SeoAgentAutomation() {
               </div>
             </div>
             <div className="grid gap-4 md:grid-cols-2">
-              <LinesInput label="Service areas (one per line)" rows={2}
-                value={settings.serviceAreas} onChange={(v) => update("serviceAreas", v)}
-                placeholder={"Scarborough\nToronto"} />
-              <div className="flex items-center gap-2 pt-6">
-                <Switch checked={settings.useAnalyserKeywords !== false} onCheckedChange={(v) => update("useAnalyserKeywords", v)} />
-                <Label>Also use keywords from the SEO analyser&apos;s keyword tracker for topic context</Label>
+              <CommaKeywordsInput label="Service areas — towns/neighbourhoods posts target"
+                text={areasText} onChange={setAreasText}
+                placeholder="Scarborough, Toronto, North York"
+                hint="Each post focuses on one area at a time (rotating) — keyword+location targeting is what wins local search." />
+              <div className="grid gap-4">
+                <div>
+                  <Label>Service areas per post</Label>
+                  <Input type="number" min={1} max={5} value={settings.kwAreasPerPost ?? 1}
+                    onChange={(e) => update("kwAreasPerPost", num(e.target.value, 1))} />
+                  <p className="text-xs text-muted-foreground mt-1">Best practice is 1 — each post targets one location, rotating through your list so every area gets covered.</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Switch checked={settings.useAnalyserKeywords !== false} onCheckedChange={(v) => update("useAnalyserKeywords", v)} />
+                  <Label>Also use keywords from the SEO analyser&apos;s keyword tracker for topic context</Label>
+                </div>
               </div>
             </div>
           </Section>

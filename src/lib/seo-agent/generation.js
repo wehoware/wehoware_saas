@@ -9,7 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { callLLM } from "@/lib/llm-providers/index";
 import { parseJsonResponse } from "@/lib/llm-providers/json-sanitizer";
 import { researchHotTopics, formatResearchForPrompt } from "./research.js";
-import { parseKeywordConfig, selectKeywordsForPost, primariesFromJob } from "./keywords.js";
+import { parseKeywordConfig, selectKeywordsForPost, selectAreasForPost, primariesFromJob, areasFromJob } from "./keywords.js";
 
 export function slugify(text) {
   return String(text || "")
@@ -52,6 +52,7 @@ export async function pickTopic(clientId, settings) {
 
   // Rotation bookkeeping: prefer primaries not used in recent jobs.
   let recentlyUsedPrimary = [];
+  let recentlyUsedAreas = [];
   try {
     const recentJobs = await prisma.wehowareSeoContentJob.findMany({
       where: { clientId },
@@ -64,10 +65,15 @@ export async function pickTopic(clientId, settings) {
         const w = String(kw).toLowerCase();
         if (!recentlyUsedPrimary.includes(w)) recentlyUsedPrimary.push(w);
       }
+      for (const a of areasFromJob(j)) {
+        const w = String(a).toLowerCase();
+        if (!recentlyUsedAreas.includes(w)) recentlyUsedAreas.push(w);
+      }
     }
   } catch { /* jobs table optional in tests */ }
 
   const chosen = selectKeywordsForPost(kwCfg, recentlyUsedPrimary);
+  const focusAreas = selectAreasForPost(settings.serviceAreas, kwCfg.areasPerPost, recentlyUsedAreas);
 
   let seeds = kwCfg.primary.length ? [...kwCfg.primary] : ["our services"];
   const areas = settings.serviceAreas.length ? settings.serviceAreas : [];
@@ -108,7 +114,8 @@ seasonal needs, weather-driven problems, upcoming holidays or deadlines a
 local customer would be searching about THIS week. Timely beats generic.
 
 Business: ${client?.companyName || "unknown"}${client?.industry ? ` (${client.industry})` : ""}
-Service areas: ${JSON.stringify(areas)}
+Service areas overall: ${JSON.stringify(areas)}
+${focusAreas.length ? `FOCUS AREA FOR THIS POST: ${JSON.stringify(focusAreas)} — the topic and angle should target ${focusAreas.length === 1 ? "this area" : "these areas"} specifically (local SEO works best when each post targets a keyword+location pair).` : ""}
 Full keyword universe for context: ${JSON.stringify(seeds)}
 Already-covered recent titles (DO NOT repeat or closely paraphrase these):
 ${recentTitles.map((t) => `- ${t}`).join("\n") || "(none yet)"}
@@ -164,6 +171,7 @@ Respond with valid JSON only:
         primaryKeywords,
         primaryKeyword: primaryKeywords[0] || "",
         secondaryKeywords,
+        focusAreas,
         searchIntent: parsed.searchIntent || "informational",
         tokensUsed: result.tokensUsed || 0,
       };
@@ -185,6 +193,7 @@ Respond with valid JSON only:
     primaryKeywords: fbPrimaries,
     primaryKeyword: fbPrimaries[0],
     secondaryKeywords: configured ? chosen.secondaryKeywords : seeds.slice(1, 4),
+    focusAreas,
     searchIntent: "informational",
     tokensUsed: 0,
     fallback: true,
@@ -216,8 +225,9 @@ export async function writePost(clientId, settings, topicInfo) {
   const banned = settings.bannedPhrases.length
     ? `\nNever use these phrases: ${settings.bannedPhrases.join(", ")}`
     : "";
-  const areas = settings.serviceAreas.length
-    ? `\nService areas to naturally mention where relevant: ${settings.serviceAreas.join(", ")}`
+  const focusAreas = topicInfo.focusAreas?.length ? topicInfo.focusAreas : settings.serviceAreas;
+  const areas = focusAreas.length
+    ? `\nService-area focus: write for customers in ${focusAreas.join(" and ")} — mention ${focusAreas.length === 1 ? "it" : "them"} naturally several times, including once near the beginning. Local relevance is the point of this post.`
     : "";
 
   const primaries = Array.isArray(topicInfo.primaryKeywords) && topicInfo.primaryKeywords.length

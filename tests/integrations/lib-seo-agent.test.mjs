@@ -579,3 +579,112 @@ test("writePost parses and sanitizes faqs from LLM output", async () => {
   assert.equal(out.faqs[0].question, "good question?", "trimmed");
   assert.equal(out.faqs[1].question, "q2");
 });
+
+// ----------------------------------------------------------------
+// Service-area rotation + content uniqueness tests
+// ----------------------------------------------------------------
+import { selectAreasForPost, contentSimilarity, areasFromJob } from "@/lib/seo-agent/keywords";
+
+test("selectAreasForPost rotates through areas preferring unused", () => {
+  const areas = ["Scarborough", "Toronto", "North York"];
+  const first = selectAreasForPost(areas, 1, []);
+  assert.equal(first.length, 1);
+  assert.ok(areas.includes(first[0]));
+  // with two used, must pick the remaining one
+  const third = selectAreasForPost(areas, 1, ["scarborough", "toronto"]);
+  assert.deepEqual(third, ["North York"]);
+  // multi-select respects count
+  const two = selectAreasForPost(areas, 2, []);
+  assert.equal(two.length, 2);
+  // empty list safe
+  assert.deepEqual(selectAreasForPost([], 1, []), []);
+  // count capped by list size
+  assert.equal(selectAreasForPost(["only"], 3, []).length, 1);
+});
+
+test("contentSimilarity: identical texts near 1, distinct texts near 0", () => {
+  const a = "brake repair keeps your car safe on scarborough roads in winter".repeat(5);
+  assert.ok(contentSimilarity(a, a) > 0.95, "identical ~1");
+  const b = "cloud migration planning for small business databases and email systems".repeat(5);
+  assert.ok(contentSimilarity(a, b) < 0.1, "unrelated ~0");
+  // partially overlapping — same topic different content stays moderate-low
+  const c = "winter driving in scarborough means checking brakes before the cold snap".repeat(5);
+  const sim = contentSimilarity(a, c);
+  assert.ok(sim < 0.5, `topically related but distinct text stays below duplicate threshold (got ${sim.toFixed(2)})`);
+});
+
+test("areasFromJob reads brief focusAreas", () => {
+  assert.deepEqual(areasFromJob({ brief: { focusAreas: ["Scarborough"] } }), ["Scarborough"]);
+  assert.deepEqual(areasFromJob({ brief: {} }), []);
+  assert.deepEqual(areasFromJob({}), []);
+});
+
+test("generation records focusAreas in the job brief", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{
+    id: "s1", clientId: CID, ...SETTINGS,
+    serviceAreas: ["Scarborough", "Toronto"],
+    seedKeywords: { primary: ["brake repair"], secondary: [], primaryPerPost: 1, secondaryPerPost: 0, mixing: "strict", areasPerPost: 1 },
+  }]);
+  __programResponse(TOPIC_JSON);
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.equal(job.brief.focusAreas.length, 1, "one focus area per post");
+  assert.ok(["Scarborough", "Toronto"].includes(job.brief.focusAreas[0]));
+});
+
+test("area rotation: second post focuses the other area", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{
+    id: "s1", clientId: CID, ...SETTINGS,
+    serviceAreas: ["Scarborough", "Toronto"],
+    seedKeywords: { primary: ["brake repair"], secondary: [], primaryPerPost: 1, secondaryPerPost: 0, mixing: "strict", areasPerPost: 1 },
+  }]);
+  __seed("wehowareSeoContentJob", [{
+    id: "j-prev-area", clientId: CID, status: "published", topic: "old", createdAt: new Date(),
+    brief: { primaryKeywords: ["oil change"], focusAreas: ["Scarborough"] }, targetKeywords: ["oil change"],
+  }]);
+  __programResponse(TOPIC_JSON);
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.deepEqual(job.brief.focusAreas, ["Toronto"], "unused area must be chosen");
+});
+
+test("similarity gate blocks near-duplicate content", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{ id: "s1", clientId: CID, ...SETTINGS }]);
+  // an existing post whose body IS the generated body (simulated worst case)
+  const dupe = makeGoodPost();
+  __seed("wehowareBlog", [{
+    id: "b-dupe", clientId: CID, title: "Different title entirely", slug: "other-post",
+    status: "Published", content: dupe.contentHtml, tags: [],
+    createdAt: new Date(), updatedAt: new Date(),
+  }]);
+  __programResponse(TOPIC_JSON);
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.equal(job.qualityReport.similarityBlocked, true, "near-identical body flagged");
+  assert.ok(job.qualityReport.maxSimilarity > 0.5);
+  const uniq = job.qualityReport.checks.find((c) => c.name === "content_uniqueness");
+  assert.ok(uniq, "uniqueness check reported");
+  assert.equal(uniq.ok, false);
+});
+
+test("similarity gate passes genuinely distinct content", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{ id: "s1", clientId: CID, ...SETTINGS }]);
+  __seed("wehowareBlog", [{
+    id: "b-distinct", clientId: CID, title: "Cloud migration guide", slug: "cloud-post",
+    status: "Published", content: "<p>cloud migration databases email hosting saas infrastructure planning</p>".repeat(30), tags: [],
+    createdAt: new Date(), updatedAt: new Date(),
+  }]);
+  __programResponse(TOPIC_JSON);
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.equal(job.qualityReport.similarityBlocked, false);
+  assert.ok(job.qualityReport.maxSimilarity < 0.5);
+});

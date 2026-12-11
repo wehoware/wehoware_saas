@@ -43,17 +43,23 @@ export async function computeFollowups(clientId) {
   const merged = calls.map((c) => ({ kind: "call", time: c.startTime, ...c }));
   const groups = groupInteractions(merged);
 
-  let tracked = [];
+  let rows = [];
   let dormant = false;
   try {
-    tracked = await prisma.wehowareFollowup.findMany({
-      where: { clientId, status: { in: ["pending"] } },
+    rows = await prisma.wehowareFollowup.findMany({
+      where: { clientId },
       orderBy: { dueDate: "asc" },
     });
   } catch (err) {
     if (await tableMissing(err)) dormant = true;
     else throw err;
   }
+  const tracked = rows.filter((t) => t.status === "pending");
+  // Dispositions are memory: a closed item suppresses regeneration of the
+  // trigger it closed — keyed on TIME, not just person. Dismissing today's
+  // missed call must not silence a genuinely new call from the same person
+  // next week; the trigger timestamp is what gets suppressed, forever.
+  const closedRows = rows.filter((t) => t.status !== "pending");
   const trackedKeys = new Set(tracked.map((t) => t.favKey));
 
   const now = Date.now();
@@ -103,6 +109,7 @@ export async function computeFollowups(clientId) {
     }
 
     if (trackedKeys.has(g.favKey)) continue; // tracked row represents this person
+    if (closedRows.some((r) => r.favKey === g.favKey && new Date(r.updatedAt).getTime() >= triggerTime)) continue; // this trigger already disposed
 
     items.push({
       favKey: g.favKey,
@@ -115,7 +122,7 @@ export async function computeFollowups(clientId) {
       lastTime: candidate.call.time,
       verdict: eff(candidate.call),
       summary: candidate.call.aiSummary || null,
-      dueDate: since.toISOString(), // virtual suggestions are due now
+      dueDate: new Date(triggerTime).toISOString(), // due since the trigger itself
     });
   }
 

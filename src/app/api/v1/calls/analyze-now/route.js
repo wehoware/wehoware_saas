@@ -44,7 +44,7 @@ export const POST = withAuth(async (request) => {
       return NextResponse.json({ queued: true, reason: result.reason }, { status: 202 });
     }
     if (result.error) return NextResponse.json({ error: result.error }, { status: 422 });
-    return NextResponse.json({ ok: true, verdict: result.verdict, summary: result.summary });
+    return NextResponse.json({ ok: true, verdict: result.verdict, summary: result.summary, record: result.record });
   } catch (err) {
     return NextResponse.json({ error: `analysis failed: ${String(err?.message || err).slice(0, 200)}` }, { status: 500 });
   }

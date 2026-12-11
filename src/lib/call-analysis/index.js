@@ -101,10 +101,16 @@ async function transcribe(audioBuffer) {
 
 const ANALYSIS_PROMPT = `You are analyzing a phone-call transcript for an auto repair shop. The transcript has NO speaker labels — infer who is the shop employee vs the caller from content (the employee answers for the shop, offers appointments, quotes prices).
 
+The reader is a busy shop owner, not a mechanic or a data analyst. Use plain simple words. Be brief.
+
 Respond with ONLY a JSON object (no markdown, no commentary) with these keys:
 - "summary": ONE sentence — what the caller wanted and how the call ended (max 200 chars).
 - "verdict": exactly one of: "booked" (customer committed to an appointment/visit or agreed to service), "estimate_requested" (customer asked for/was given a quote but no commitment), "price_shopping" (comparing prices, no real intent), "status_check" (existing customer checking on their vehicle), "spam" (telemarketing/scam/wrong number), "vendor" (business/supplier/insurance call, not a customer), "other".
 - "confidence": 0-100 how sure you are of the verdict.
+- "score": integer 1-10 rating how well the EMPLOYEE handled the call — NOT the outcome. 10 = friendly, helpful, offered a booking, captured name/phone/vehicle details. 5 = answered questions but passive, never tried to win the job. 1 = rude, dismissive, or lost the customer through mishandling. For spam/wrong-number calls score only how professionally the employee ended it.
+- "goods": array of up to 3 short phrases (max 8 words each) — specific things the employee did WELL. Empty array if nothing notable.
+- "bads": array of up to 3 short phrases (max 8 words each) — specific mistakes or missed opportunities by the employee. Empty array if none.
+- "improvement": ONE sentence — the single most important thing the employee should do better next time, in plain words. Empty string if the call was handled perfectly or there was no real customer interaction.
 - "outcome_detail": if verdict is estimate_requested/price_shopping/other, ONE short phrase WHY it did not book (e.g. "price too high", "wanted weekend appointment", "will call back"). Empty string if booked/not applicable.
 - "offered_booking": true if the EMPLOYEE actively offered an appointment/time or asked when the customer wants to come in; false if they just answered questions or the customer drove the booking themselves.
 - "employee_note": ONE sentence assessing how the employee handled the call — tone, helpfulness, whether they tried to win the job (max 150 chars).`;
@@ -190,6 +196,10 @@ export async function analyzeCallRecordings(clientId, accessToken, { limit = 5 }
           aiAnalyzedAt: new Date(),
           aiDetails: {
             confidence: typeof result.confidence === "number" ? result.confidence : null,
+            score: typeof result.score === "number" ? Math.max(1, Math.min(10, Math.round(result.score))) : null,
+            goods: Array.isArray(result.goods) ? result.goods.filter((g) => typeof g === "string").slice(0, 3).map((g) => g.slice(0, 120)) : [],
+            bads: Array.isArray(result.bads) ? result.bads.filter((b) => typeof b === "string").slice(0, 3).map((b) => b.slice(0, 120)) : [],
+            improvement: typeof result.improvement === "string" ? result.improvement.slice(0, 250) : "",
             outcomeDetail: typeof result.outcome_detail === "string" ? result.outcome_detail.slice(0, 200) : "",
             offeredBooking: result.offered_booking === true,
             employeeNote: typeof result.employee_note === "string" ? result.employee_note.slice(0, 300) : "",
@@ -247,6 +257,10 @@ export async function analyzeOneCall(callEventId, accessToken) {
       aiAnalyzedAt: new Date(),
       aiDetails: {
         confidence: typeof result.confidence === "number" ? result.confidence : null,
+        score: typeof result.score === "number" ? Math.max(1, Math.min(10, Math.round(result.score))) : null,
+        goods: Array.isArray(result.goods) ? result.goods.filter((g) => typeof g === "string").slice(0, 3).map((g) => g.slice(0, 120)) : [],
+        bads: Array.isArray(result.bads) ? result.bads.filter((b) => typeof b === "string").slice(0, 3).map((b) => b.slice(0, 120)) : [],
+        improvement: typeof result.improvement === "string" ? result.improvement.slice(0, 250) : "",
         outcomeDetail: typeof result.outcome_detail === "string" ? result.outcome_detail.slice(0, 200) : "",
         offeredBooking: result.offered_booking === true,
         employeeNote: typeof result.employee_note === "string" ? result.employee_note.slice(0, 300) : "",
@@ -254,6 +268,10 @@ export async function analyzeOneCall(callEventId, accessToken) {
     },
   });
 
-  return { ok: true, verdict, summary: result.summary };
+  const record = await prisma.wehowareCallEvent.findUnique({
+    where: { id: call.id },
+    select: { transcript: true, aiVerdict: true, aiSummary: true, aiDetails: true, aiAnalyzedAt: true },
+  });
+  return { ok: true, verdict, summary: result.summary, record };
 }
 

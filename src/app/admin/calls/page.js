@@ -272,11 +272,18 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
 // was good/bad/how to improve — deliberately terse, written for a busy owner
 // scanning whether staff handle calls properly. Handles prompt-v1 data
 // (no score/goods/bads) gracefully by showing whatever exists.
-function CallAnalysisPanel({ r }) {
+function CallAnalysisPanel({ r: row }) {
+  let r = row;
   const [queued, setQueued] = useState(false);
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [fresh, setFresh] = useState(null);
+  // after Analyze now completes the endpoint returns the full written record —
+  // merge it over the stale row so the complete panel renders immediately,
+  // no refresh needed
+  if (fresh?.record) {
+    r = { ...r, ...fresh.record };
+  }
   const hasAnalysis = Boolean(r.aiAnalyzedAt);
   if (!r.recordingUrl && !hasAnalysis) return null;
   const d = r.aiDetails || {};
@@ -387,11 +394,10 @@ function CallAnalysisPanel({ r }) {
         </>
       ) : (
         <div className="flex items-center gap-2 flex-wrap">
-          {fresh ? (
+          {fresh?.record ? null : fresh ? (
             <div className="text-xs">
               <span className="font-medium text-green-700">Analyzed just now:</span>{" "}
-              <span className="text-foreground">{fresh.summary || fresh.verdict}</span>{" "}
-              <span className="text-muted-foreground text-[10px]">(verdict: {fresh.verdict} — full detail after next refresh)</span>
+              <span className="text-foreground">{fresh.summary || fresh.verdict}</span>
             </div>
           ) : (
             <>
@@ -708,6 +714,11 @@ export default function LeadsPage() {
   const [favOnly, setFavOnly] = useState(false);
   const [favorites, setFavorites] = useState(() => new Set());
   const [source, setSource] = useState("all");
+  // Staged filtering: inputs write draft state only; nothing refetches until
+  // Apply. `applied` is the snapshot every data consumer reads — kills the
+  // overlapping out-of-order fetch races that made numbers look inconsistent.
+  const FILTER_DEFAULTS = { days: 0, customFrom: "", customTo: "", type: "all", direction: "Inbound", line: "all", status: "all", flag: "all", source: "all", campaign: "all", keyword: "all", favOnly: false };
+  const [applied, setApplied] = useState(FILTER_DEFAULTS);
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
@@ -727,6 +738,8 @@ export default function LeadsPage() {
 
   const fetchLeads = useCallback(async () => {
     if (!activeClient) return;
+    const { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, favOnly } = applied;
+    const customRange = Boolean(customFrom && customTo);
     setLoading(true);
     try {
       // All range math is anchored to the shop timezone (BUSINESS_TZ) so
@@ -767,7 +780,7 @@ export default function LeadsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeClient, days, customRange, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, favOnly, q, page, pageSize]);
+  }, [activeClient, applied, q, page, pageSize]);
 
   useEffect(() => {
     if (!authLoading && activeClient) fetchLeads();
@@ -917,6 +930,8 @@ export default function LeadsPage() {
   const [report, setReport] = useState(null);
   const [reportBusy, setReportBusy] = useState(false);
   const generateReport = async () => {
+    const { days, customFrom, customTo, type, direction, line, status, source, campaign, keyword, favOnly } = applied;
+    const customRange = Boolean(customFrom && customTo);
     setReportBusy(true);
     setReport(null);
     try {
@@ -967,17 +982,22 @@ export default function LeadsPage() {
     } catch { /* optimistic state stays — next refetch corrects */ }
   };
 
-  const hasFilters = type !== "all" || direction !== "Inbound" || line !== "all" || status !== "all" || flag !== "all" || source !== "all" || campaign !== "all" || keyword !== "all" || favOnly || q || customRange;
+  const draftSnapshot = { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, favOnly };
+  const filtersDirty = JSON.stringify(draftSnapshot) !== JSON.stringify(applied);
+  const applyFilters = () => { setApplied({ ...draftSnapshot }); setPage(1); };
+  const hasFilters = applied.type !== "all" || applied.direction !== "Inbound" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
   const clearFilters = () => {
     setCampaign("all"); setKeyword("all"); setFavOnly(false);
     setType("all"); setDirection("Inbound"); setLine("all"); setStatus("all"); setFlag("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
   };
-  const onFilter = (setter) => (v) => { setter(v); setPage(1); };
+  const onFilter = (setter) => (v) => { setter(v); };
 
   // Same shop-timezone range math as fetchLeads, exposed in render scope
   // so the AdsPanel queries the identical window.
   const { rangeFromIso, rangeToIso } = useMemo(() => {
+    const { days, customFrom, customTo } = applied;
+    const customRange = Boolean(customFrom && customTo);
     let from, to;
     if (customRange) {
       ({ start: from, end: to } = dateInputRangeInTz(customFrom, customTo, BUSINESS_TZ));
@@ -987,7 +1007,7 @@ export default function LeadsPage() {
       else from = startOfDayMinusDaysInTz(new Date(), days - 1, BUSINESS_TZ);
     }
     return { rangeFromIso: from.toISOString(), rangeToIso: to.toISOString() };
-  }, [customRange, customFrom, customTo, days]);
+  }, [applied]);
 
   const dailySeries = useMemo(() => {
     const buckets = {};
@@ -1039,7 +1059,7 @@ export default function LeadsPage() {
                 <button
                   key={p.days}
                   type="button"
-                  onClick={() => { setDays(p.days); setCustomFrom(""); setCustomTo(""); setPage(1); }}
+                  onClick={() => { setDays(p.days); setCustomFrom(""); setCustomTo(""); }}
                   className={`h-7 px-3 rounded-md text-xs transition-all ${
                     active
                       ? "bg-background text-foreground font-medium shadow-sm"
@@ -1055,14 +1075,14 @@ export default function LeadsPage() {
             <Input
               type="date"
               value={customFrom}
-              onChange={(e) => { setCustomFrom(e.target.value); setPage(1); }}
+              onChange={(e) => setCustomFrom(e.target.value)}
               className="h-6 w-[118px] border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
             />
             <span className="text-xs text-muted-foreground">→</span>
             <Input
               type="date"
               value={customTo}
-              onChange={(e) => { setCustomTo(e.target.value); setPage(1); }}
+              onChange={(e) => setCustomTo(e.target.value)}
               className="h-6 w-[118px] border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
             />
           </div>
@@ -1173,6 +1193,15 @@ export default function LeadsPage() {
           </Select>
           <button
             type="button"
+            onClick={applyFilters}
+            disabled={!filtersDirty}
+            title={filtersDirty ? "Apply the selected filters" : "Filters are applied"}
+            className={`h-8 px-3 inline-flex items-center gap-1 rounded-md text-xs font-semibold transition-colors ${filtersDirty ? "bg-blue-600 text-white hover:bg-blue-700 shadow-sm" : "border bg-background text-muted-foreground"}`}
+          >
+            {filtersDirty ? "Apply filters" : "Filters applied"}
+          </button>
+          <button
+            type="button"
             onClick={generateReport}
             disabled={reportBusy}
             title="AI operations report over the current filters"
@@ -1182,7 +1211,7 @@ export default function LeadsPage() {
           </button>
           <button
             type="button"
-            onClick={() => { setPage(1); setFavOnly(!favOnly); }}
+            onClick={() => { const nv = !favOnly; setFavOnly(nv); setApplied((a) => ({ ...a, favOnly: nv })); setPage(1); }}
             title="Show favorites only"
             className={`h-8 w-8 inline-flex items-center justify-center rounded-md border transition-colors ${favOnly ? "bg-amber-100 border-amber-300 text-amber-600" : "bg-background text-muted-foreground hover:text-amber-500"}`}
           >

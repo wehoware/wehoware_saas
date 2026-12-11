@@ -15,10 +15,13 @@ import { prisma } from "@/lib/prisma";
 import { groupInteractions } from "@/lib/leads/group";
 import { lineForCall } from "@/lib/call-tracking/lines";
 
-const MAX_ROWS = 150;
+const MAX_ROWS = 80;
 
 function privateHeaders(extra = {}) {
-  const headers = { ...extra };
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    ...extra,
+  };
   if (process.env.CF_ACCESS_CLIENT_ID) headers["CF-Access-Client-Id"] = process.env.CF_ACCESS_CLIENT_ID;
   if (process.env.CF_ACCESS_CLIENT_SECRET) headers["CF-Access-Client-Secret"] = process.env.CF_ACCESS_CLIENT_SECRET;
   return headers;
@@ -139,35 +142,75 @@ Write a detailed operations report as a JSON object with EXACTLY these keys (no 
   "marketing_team_actions": ["specific keyword/campaign guidance — which keywords produced real customers vs wrong numbers/spam, negative-keyword candidates, budget shift suggestions", "..."],
   "notable_calls": ["2-4 one-line examples of specific interactions that teach something, citing the summary"]
 }
-Rules: cite specifics from the data, never invent. If a section lacks evidence, say what data is missing instead. Arrays of 2-6 strings each. Be direct — this is a working operations document, not a summary.`;
+Rules: cite specifics from the data, never invent. If a section lacks evidence, say what data is missing instead. Arrays of 2-4 SHORT strings each (max 25 words per string) — brevity matters more than coverage. Be direct — this is a working operations document, not a summary.`;
 
     const base = process.env.PRIVATE_AI_BASE_URL.replace(/\/$/, "");
-    const aiRes = await fetch(`${base}/chat/completions`, {
-      method: "POST",
-      headers: privateHeaders({ Authorization: `Bearer ${process.env.PRIVATE_AI_API_KEY}`, "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        model: process.env.PRIVATE_AI_MODEL || "qwen3.8-27b",
-        messages: [
-          { role: "system", content: "You output only valid JSON. No markdown, no commentary." },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.3,
-        max_tokens: 2400,
-      }),
-      signal: AbortSignal.timeout(120000),
+    // The vLLM host sits behind a cloudflared tunnel shared with other GPU
+    // jobs — transient 502/503s happen under contention, so retry twice.
+    const llmBody = JSON.stringify({
+      model: process.env.PRIVATE_AI_MODEL || "qwen3.8-27b",
+      messages: [
+        { role: "system", content: "You output only valid JSON. No markdown, no commentary." },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.3,
+      max_tokens: 2600,
     });
-    if (!aiRes.ok) {
-      const errText = await aiRes.text().catch(() => "");
-      return NextResponse.json({ error: `LLM call failed (${aiRes.status}): ${errText.slice(0, 150)}` }, { status: 502 });
+    let aiRes = null;
+    let lastErrText = "";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        aiRes = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: privateHeaders({ Authorization: `Bearer ${process.env.PRIVATE_AI_API_KEY}`, "Content-Type": "application/json" }),
+          body: llmBody,
+          signal: AbortSignal.timeout(110000),
+        });
+      } catch (e) {
+        lastErrText = String(e?.message || e);
+        aiRes = null;
+      }
+      if (aiRes && aiRes.ok) break;
+      if (aiRes) {
+        lastErrText = await aiRes.text().catch(() => "");
+        if (![502, 503, 504].includes(aiRes.status)) break; // real error — don't retry
+      }
+      aiRes = null;
+      await new Promise((r) => setTimeout(r, 3000 + attempt * 3000));
+    }
+    if (!aiRes || !aiRes.ok) {
+      return NextResponse.json({ error: `LLM call failed after retries: ${lastErrText.slice(0, 150) || "no response"}`, retriable: true }, { status: 502 });
     }
     const aiJson = await aiRes.json();
     const content = aiJson?.choices?.[0]?.message?.content || "";
     let report;
     try {
       const cleaned = content.replace(/```json|```/g, "").trim();
-      report = JSON.parse(cleaned.slice(cleaned.indexOf("{"), cleaned.lastIndexOf("}") + 1));
+      let candidate = cleaned.slice(cleaned.indexOf("{"));
+      try {
+        report = JSON.parse(candidate);
+      } catch {
+        // truncated mid-stream at max_tokens — drop the dangling tail and
+        // close whatever arrays/objects are still open
+        candidate = candidate.replace(/[,\s]*("(?:[^"\\]|\\.)*"?)?[\w\s]*$/, "");
+        let inStr = false, esc = false;
+        const stack = [];
+        for (const ch of candidate) {
+          if (esc) { esc = false; continue; }
+          if (ch === "\\") { esc = true; continue; }
+          if (ch === '"') { inStr = !inStr; continue; }
+          if (inStr) continue;
+          if (ch === "{" || ch === "[") stack.push(ch);
+          if (ch === "}" || ch === "]") stack.pop();
+        }
+        // trim to the last complete value boundary, then close
+        while (candidate.length && !/[\]",\d\}]/.test(candidate.slice(-1))) candidate = candidate.slice(0, -1);
+        if (candidate.endsWith(",")) candidate = candidate.slice(0, -1);
+        candidate += stack.reverse().map((c) => (c === "{" ? "}" : "]")).join("");
+        report = JSON.parse(candidate);
+      }
     } catch {
-      return NextResponse.json({ error: "model returned unparseable output", raw: content.slice(0, 300) }, { status: 502 });
+      return NextResponse.json({ error: "model returned unparseable output", raw: content.slice(0, 300), retriable: true }, { status: 502 });
     }
 
     return NextResponse.json({ ok: true, report, stats, scope: { from, to, direction, line, status, source, type, campaign, keyword } });

@@ -41,7 +41,7 @@ async function search(query, count = 6) {
 export async function researchHotTopics(settings, client) {
   const month = new Date().toLocaleString("en", { month: "long" });
   const year = new Date().getFullYear();
-  const niche = settings.seedKeywords?.[0] || client?.industry || client?.name || "local business";
+  const niche = settings.seedKeywords?.[0] || client?.industry || client?.companyName || "local business";
   const area = settings.serviceAreas?.[0] || "";
 
   const queries = [

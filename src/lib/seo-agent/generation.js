@@ -42,7 +42,7 @@ export async function pickTopic(clientId, settings) {
   const recentTitles = recent.map((b) => b.title);
   const client = await prisma.wehowareClient.findUnique({
     where: { id: clientId },
-    select: { name: true, website: true, industry: true },
+    select: { companyName: true, website: true, industry: true },
   });
 
   let seeds = settings.seedKeywords.length ? [...settings.seedKeywords] : ["our services"];
@@ -53,11 +53,15 @@ export async function pickTopic(clientId, settings) {
       const rows = await prisma.wehowareClientKeyword.findMany({
         where: { clientId },
         orderBy: { createdAt: "desc" },
-        take: 15,
-        select: { keyword: true },
+        take: 10,
+        select: { keywords: true },
       });
       for (const r of rows) {
-        if (r.keyword && !seeds.includes(r.keyword)) seeds.push(r.keyword);
+        const list = Array.isArray(r.keywords) ? r.keywords : [];
+        for (const kw of list) {
+          const word = typeof kw === "string" ? kw : kw?.keyword;
+          if (word && !seeds.includes(word)) seeds.push(word);
+        }
       }
     } catch { /* keywords table optional */ }
   }
@@ -77,7 +81,7 @@ Today is ${dateStr} (${month}). Choose a topic that is timely for right now —
 seasonal needs, weather-driven problems, upcoming holidays or deadlines a
 local customer would be searching about THIS week. Timely beats generic.
 
-Business: ${client?.name || "unknown"}${client?.industry ? ` (${client.industry})` : ""}
+Business: ${client?.companyName || "unknown"}${client?.industry ? ` (${client.industry})` : ""}
 Seed keywords: ${JSON.stringify(seeds)}
 Service areas: ${JSON.stringify(areas)}
 Already-covered recent titles (DO NOT repeat or closely paraphrase these):
@@ -105,7 +109,8 @@ Respond with valid JSON only:
       systemPrompt: "You are an SEO strategist. Respond with valid JSON only.",
       callType: "analysis",
     });
-    const parsed = parseJsonResponse(result.content);
+    const envelope = parseJsonResponse(result.content);
+    const parsed = envelope?.data ?? envelope;
     if (parsed?.topic && parsed?.primaryKeyword) {
       return {
         topic: String(parsed.topic).slice(0, 400),
@@ -198,7 +203,8 @@ Respond with valid JSON only:
     callType: "analysis",
   });
 
-  const parsed = parseJsonResponse(result.content);
+  const envelope = parseJsonResponse(result.content);
+  const parsed = envelope?.data ?? envelope;
   if (!parsed?.title || !parsed?.contentHtml) {
     throw new Error("Writer LLM returned invalid or incomplete post JSON");
   }

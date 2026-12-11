@@ -36,6 +36,7 @@ import {
   Clock,
   Check,
   Terminal,
+  ScanSearch,
 } from "lucide-react";
 import SelectInput from "@/components/ui/select";
 import AdminPageHeader from "@/components/AdminPageHeader";
@@ -54,6 +55,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import AlertComponent from "@/components/ui/alert-component";
+import { toast } from "react-hot-toast";
 import ConfirmDialog from "@/components/ui/confirm-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import SeoHealthBadge from "@/components/seo/SeoHealthBadge";
@@ -83,6 +85,7 @@ export default function BlogsPage() {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
   const [cloneLoading, setCloneLoading] = useState(null);
+  const [analyzingId, setAnalyzingId] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [showPublishedOnly, setShowPublishedOnly] = useState(false);
   const [showFeaturedOnly, setShowFeaturedOnly] = useState(false);
@@ -238,6 +241,31 @@ export default function BlogsPage() {
       setDeleteLoading(false);
       setDeleteDialogOpen(false);
       setBlogToDelete(null);
+    }
+  };
+
+  const handleAnalyze = async (blog) => {
+    setAnalyzingId(blog.id);
+    try {
+      const res = await fetch("/api/v1/seo-analyser/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contentType: "blog", contentId: blog.id }),
+      });
+      if (res.status === 409) {
+        toast.success("Analysis already running — expanding progress");
+      } else if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.error || "Failed to start analysis");
+      } else {
+        toast.success("SEO analysis started — expanding progress");
+      }
+      // Expand the row — the SEO accordion auto-polls the running analysis
+      setExpandedBlogId(blog.id);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setAnalyzingId(null);
     }
   };
 
@@ -764,6 +792,17 @@ export default function BlogsPage() {
                                   }
                                 >
                                   <Edit className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  title="Analyze SEO"
+                                  disabled={analyzingId === blog.id}
+                                  onClick={() => handleAnalyze(blog)}
+                                >
+                                  {analyzingId === blog.id
+                                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                                    : <ScanSearch className="h-4 w-4" />}
                                 </Button>
                                 <Button
                                   variant="ghost"

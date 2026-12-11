@@ -10,7 +10,8 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
-import { Loader2, AlertCircle, RefreshCw, TrendingUp, TrendingDown, Wrench } from "lucide-react";
+import { Loader2, AlertCircle, RefreshCw, TrendingUp, TrendingDown, Wrench, ScanSearch } from "lucide-react";
+import { toast } from "react-hot-toast";
 import IssueAccordion from "./IssueAccordion";
 import SuggestionReview from "./SuggestionReview";
 
@@ -37,6 +38,8 @@ export default function BlogSeoAccordion({ blogId }) {
   const [suggestionDialogOpen, setSuggestionDialogOpen] = useState(false);
   const [selectedIssue, setSelectedIssue] = useState(null);
   const [allSuggestions, setAllSuggestions] = useState([]);
+  const [starting, setStarting] = useState(false);
+
 
   const fetchLatestRun = useCallback(async () => {
     setLoading(true);
@@ -59,6 +62,33 @@ export default function BlogSeoAccordion({ blogId }) {
   useEffect(() => {
     fetchLatestRun();
   }, [fetchLatestRun]);
+
+  const startAnalysis = useCallback(async () => {
+    setStarting(true);
+    try {
+      const res = await fetch("/api/v1/seo-analyser/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contentType: "blog", contentId: blogId }),
+      });
+      if (res.status === 409) {
+        // Already running — fine, just pick it up; the auto-poll handles the rest
+        await fetchLatestRun();
+        return;
+      }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body?.error || "Failed to start analysis");
+      }
+      toast.success("SEO analysis started — results appear here automatically");
+      // Load the running record so the auto-poll effect engages immediately
+      setTimeout(() => fetchLatestRun(), 800);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setStarting(false);
+    }
+  }, [blogId, fetchLatestRun]);
 
   // Auto-poll when latest run is still running (max 60 attempts × 5s = 5 min)
   useEffect(() => {
@@ -115,12 +145,15 @@ export default function BlogSeoAccordion({ blogId }) {
 
   if (!run) {
     return (
-      <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
-        <Wrench className="h-6 w-6 mb-2 text-gray-400" />
+      <div className="flex flex-col items-center justify-center py-8 text-muted-foreground space-y-3">
+        <Wrench className="h-6 w-6 text-gray-400" />
         <p className="text-sm">No SEO analysis run yet for this blog.</p>
-        <p className="text-xs mt-1">
-          Run an analysis from the SEO Analyser tab to see issues here.
-        </p>
+        <Button size="sm" onClick={startAnalysis} disabled={starting}>
+          {starting
+            ? <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+            : <ScanSearch className="h-4 w-4 mr-1" />}
+          Analyze this blog
+        </Button>
       </div>
     );
   }
@@ -175,10 +208,20 @@ export default function BlogSeoAccordion({ blogId }) {
             )}
           </Fragment>
         )}
-        <Button size="sm" variant="ghost" onClick={fetchLatestRun} className="ml-auto">
-          <RefreshCw className="h-3 w-3 mr-1" />
-          Refresh
-        </Button>
+        <div className="ml-auto flex items-center gap-1">
+          {run.status !== "running" && (
+            <Button size="sm" variant="outline" onClick={startAnalysis} disabled={starting}>
+              {starting
+                ? <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                : <ScanSearch className="h-3 w-3 mr-1" />}
+              Re-analyze
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={fetchLatestRun}>
+            <RefreshCw className="h-3 w-3 mr-1" />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* Failed Run */}

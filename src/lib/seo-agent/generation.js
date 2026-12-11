@@ -239,7 +239,12 @@ Requirements:
 - Include ${primaries.length > 1 ? "each primary keyword" : "the primary keyword"} naturally in the body; the FIRST primary keyword must appear in: the first paragraph, at least one <h2>, and the closing paragraph
 - Work secondary keywords into relevant sections — a natural mention each, no forced repetition
 - Use specific, concrete details a knowledgeable local business would know (no invented statistics, no fake testimonials, no made-up prices)
-${settings.includeFaq !== false ? "- Include one <h2> section answering 2-4 common customer questions as an FAQ-style subsection" : "- Do NOT include an FAQ section"}
+${settings.includeFaq !== false ? `- FAQ section — this is critical for SEO, put real effort here:
+  * Write one <h2> section answering 3-4 questions as an FAQ subsection, AND output the same Q&As in the faqs array
+  * Questions must be REAL search queries people type into Google — the exact phrasing of "People Also Ask" questions: question format, specific, voice-search friendly (e.g. "how much does X cost in ${settings.serviceAreas[0] || "your area"}", "how do I know if...", "is it worth...")
+  * At least one question should naturally contain or closely relate to the primary keyword
+  * Answers: 1-3 sentences, plain text, complete standalone answers (they power the FAQ accordion and Google's FAQ rich-snippet schema — Google may quote them verbatim)
+  * Answers must be specific and genuinely helpful — include concrete details, numbers ranges where honest, local relevance. Never vague filler like "it depends on many factors" without then giving the factors` : "- Do NOT include an FAQ section; return an empty faqs array"}
 ${ctaInstruction(settings)}
 - Title: compelling, under 60 characters, includes the primary keyword
 - Meta description: 150-160 characters, includes the primary keyword
@@ -251,7 +256,8 @@ Respond with valid JSON only:
   "contentHtml": "<p>...</p><h2>...</h2>...",
   "metaTitle": "...",
   "metaDescription": "...",
-  "tags": ["3-6 short tags"]
+  "tags": ["3-6 short tags"],
+  "faqs": [{"question": "...", "answer": "..."}]
 }`;
 
   const result = await callLLM(clientId, {
@@ -266,6 +272,16 @@ Respond with valid JSON only:
     throw new Error("Writer LLM returned invalid or incomplete post JSON");
   }
 
+  const faqs = [];
+  if (Array.isArray(parsed.faqs)) {
+    for (const f of parsed.faqs) {
+      const question = String(f?.question || "").trim().slice(0, 500);
+      const answer = String(f?.answer || "").trim().slice(0, 5000);
+      if (question && answer) faqs.push({ question, answer });
+      if (faqs.length >= 6) break;
+    }
+  }
+
   return {
     title: String(parsed.title).slice(0, 300),
     excerpt: String(parsed.excerpt || "").slice(0, 500),
@@ -273,6 +289,7 @@ Respond with valid JSON only:
     metaTitle: String(parsed.metaTitle || parsed.title).slice(0, 255),
     metaDescription: String(parsed.metaDescription || parsed.excerpt || "").slice(0, 500),
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 8).map((t) => String(t).slice(0, 50)) : [],
+    faqs,
     tokensUsed: result.tokensUsed || 0,
   };
 }
@@ -336,6 +353,10 @@ export function qualityGate(draft, topicInfo, settings, existingTitles = []) {
     !existingTitles.some((t) => t.toLowerCase() === titleLower),
     5
   );
+  if (settings.includeFaq !== false) {
+    check("faq_structured_present", (draft.faqs || []).length >= 2, 5,
+      `${(draft.faqs || []).length} structured FAQs`);
+  }
   check(
     "no_ai_tells",
     !/\b(delve|tapestry|ever-evolving|in today's fast-paced world|look no further|unlock the power)\b/i.test(body),

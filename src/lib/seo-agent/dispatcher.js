@@ -190,6 +190,26 @@ export async function executeJob(jobId) {
       },
     });
 
+    // Structured FAQs — power the client site's accordion and the FAQPage
+    // JSON-LD schema the public API emits (rich snippets). Never blocks the
+    // job if the write fails.
+    if (Array.isArray(draft.faqs) && draft.faqs.length) {
+      try {
+        await prisma.wehowareBlogFaq.createMany({
+          data: draft.faqs.slice(0, 6).map((f, i) => ({
+            clientId: job.clientId,
+            blogId: blog.id,
+            question: f.question,
+            answer: f.answer,
+            displayOrder: i,
+            active: true,
+          })),
+        });
+      } catch (err) {
+        console.warn(`[seo-agent] FAQ rows failed for blog ${blog.id}:`, err?.message);
+      }
+    }
+
     const finalStatus = publish ? JOB_STATUS.PUBLISHED : JOB_STATUS.PENDING_APPROVAL;
     return prisma.wehowareSeoContentJob.update({
       where: { id: jobId },

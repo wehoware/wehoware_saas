@@ -51,6 +51,7 @@ function makeEmptyStore() {
     wehowareSeoAnalyserSetting: [],
     wehowareSeoAgentSetting: [],
     wehowareSeoContentJob: [],
+    wehowareBlogFaq: [],
   };
 }
 
@@ -636,6 +637,7 @@ export const prisma = {
   wehowareSeoAnalyserSetting: makeModel("wehowareSeoAnalyserSetting"),
   wehowareSeoAgentSetting: makeModel("wehowareSeoAgentSetting"),
   wehowareSeoContentJob: makeModel("wehowareSeoContentJob"),
+  wehowareBlogFaq: makeModel("wehowareBlogFaq"),
 
   async $queryRaw(strings, ...values) {
     // Simplified mock for the lowStock query

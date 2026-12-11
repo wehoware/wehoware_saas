@@ -61,6 +61,11 @@ function postJson(good = true) {
     metaTitle: post.metaTitle,
     metaDescription: post.metaDescription,
     tags: post.tags,
+    faqs: [
+      { question: "How much does brake repair cost in Scarborough?", answer: "Most brake pad replacements cost between $150 and $350 per axle including parts and labour, depending on the vehicle." },
+      { question: "How do I know if my brakes need repair?", answer: "Common signs include squealing or grinding noises, a soft brake pedal, vibration when braking, and the brake warning light." },
+      { question: "Can I drive with worn brake pads?", answer: "Driving with worn pads is unsafe and damages rotors, turning a simple pad replacement into a much more expensive repair." },
+    ],
   });
 }
 
@@ -521,4 +526,56 @@ test("qualityGate secondary coverage check appears when secondaries assigned", (
   const cov = gate.checks.find((c) => c.name === "secondary_keyword_coverage");
   assert.ok(cov, "coverage check exists");
   assert.equal(cov.ok, false, "secondary not in body → fails when below half coverage");
+});
+
+// ----------------------------------------------------------------
+// Structured FAQ tests
+// ----------------------------------------------------------------
+test("generated posts create structured FAQ rows", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{ id: "s1", clientId: CID, ...SETTINGS }]);
+  __programResponse(TOPIC_JSON);
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.equal(job.status, JOB_STATUS.PENDING_APPROVAL);
+  const faqs = await prisma.wehowareBlogFaq.findMany({ where: { blogId: job.blogId } });
+  assert.equal(faqs.length, 3, "three FAQ rows created");
+  assert.equal(faqs[0].displayOrder, 0);
+  assert.equal(faqs[0].active, true);
+  assert.ok(faqs[0].question.length > 10);
+  assert.ok(faqs[0].answer.length > 20);
+  assert.equal(faqs[0].clientId, CID);
+});
+
+test("quality gate includes structured FAQ check", async () => {
+  const withFaqs = qualityGate(
+    { ...makeGoodPost(), faqs: [{ question: "q1?", answer: "a1" }, { question: "q2?", answer: "a2" }] },
+    { primaryKeyword: "brake repair" }, SETTINGS, []
+  );
+  const check = withFaqs.checks.find((c) => c.name === "faq_structured_present");
+  assert.ok(check, "faq check exists");
+  assert.equal(check.ok, true);
+
+  const without = qualityGate(makeGoodPost(), { primaryKeyword: "brake repair" }, SETTINGS, []);
+  const check2 = without.checks.find((c) => c.name === "faq_structured_present");
+  assert.equal(check2.ok, false, "no faqs → check fails");
+});
+
+test("writePost parses and sanitizes faqs from LLM output", async () => {
+  __reset(); __resetProgrammed();
+  __programResponse(JSON.stringify({
+    title: "t", excerpt: "e", contentHtml: "<p>x</p>", metaTitle: "m", metaDescription: "d",
+    faqs: [
+      { question: "  good question?  ", answer: "  good answer  " },
+      { question: "", answer: "no question — dropped" },
+      { answer: "no question key — dropped" },
+      "garbage",
+      { question: "q2", answer: "a2" },
+    ],
+  }));
+  const out = await writePost(CID, SETTINGS, { topic: "t", primaryKeyword: "k" });
+  assert.equal(out.faqs.length, 2, "only valid faq pairs survive");
+  assert.equal(out.faqs[0].question, "good question?", "trimmed");
+  assert.equal(out.faqs[1].question, "q2");
 });

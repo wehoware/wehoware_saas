@@ -342,3 +342,183 @@ test("SAFE_FIELDS never includes content", () => {
   assert.equal(SAFE_FIELDS.has("content"), false);
   assert.equal(SAFE_FIELDS.has("metaTitle"), true);
 });
+
+// ----------------------------------------------------------------
+// Keyword configuration tests
+// ----------------------------------------------------------------
+import {
+  parseKeywordConfig,
+  selectKeywordsForPost,
+  normalizeKeywordConfigForSave,
+  primariesFromJob,
+} from "@/lib/seo-agent/keywords";
+
+test("parseKeywordConfig: legacy array becomes primary list", () => {
+  const cfg = parseKeywordConfig(["brake repair", "oil change"]);
+  assert.deepEqual(cfg.primary, ["brake repair", "oil change"]);
+  assert.deepEqual(cfg.secondary, []);
+  assert.equal(cfg.primaryPerPost, 1);
+  assert.equal(cfg.secondaryPerPost, 2);
+  assert.equal(cfg.mixing, "strict");
+});
+
+test("parseKeywordConfig: object shape normalized, clamped, deduped", () => {
+  const cfg = parseKeywordConfig({
+    primary: ["Brake Repair", "brake repair", "oil change"],
+    secondary: ["car care"],
+    primaryPerPost: 99,
+    secondaryPerPost: -5,
+    mixing: "bogus",
+  });
+  assert.deepEqual(cfg.primary, ["Brake Repair", "oil change"], "deduped case-insensitively, first case wins");
+  assert.equal(cfg.primaryPerPost, 3, "clamped to max 3");
+  assert.equal(cfg.secondaryPerPost, 0, "clamped to min 0");
+  assert.equal(cfg.mixing, "strict", "invalid mixing falls back to strict");
+});
+
+test("parseKeywordConfig: garbage input yields defaults", () => {
+  assert.deepEqual(parseKeywordConfig(null).primary, []);
+  assert.deepEqual(parseKeywordConfig(42).primary, []);
+  assert.deepEqual(parseKeywordConfig("nope").primary, []);
+});
+
+test("selectKeywordsForPost strict: respects per-post counts", () => {
+  const cfg = parseKeywordConfig({
+    primary: ["a", "b", "c"], secondary: ["x", "y", "z"],
+    primaryPerPost: 2, secondaryPerPost: 2, mixing: "strict",
+  });
+  const sel = selectKeywordsForPost(cfg, []);
+  assert.equal(sel.primaryKeywords.length, 2);
+  assert.equal(sel.secondaryKeywords.length, 2);
+  for (const p of sel.primaryKeywords) assert.ok(["a", "b", "c"].includes(p), "primary from primary pool only");
+  for (const x of sel.secondaryKeywords) assert.ok(["x", "y", "z"].includes(x), "secondary from secondary pool only");
+});
+
+test("selectKeywordsForPost strict rotation: prefers unused primaries", () => {
+  const cfg = parseKeywordConfig({
+    primary: ["a", "b", "c"], secondary: [], primaryPerPost: 1, secondaryPerPost: 0, mixing: "strict",
+  });
+  const sel = selectKeywordsForPost(cfg, ["a", "b"]);
+  assert.deepEqual(sel.primaryKeywords, ["c"], "the only unused primary must be chosen");
+});
+
+test("selectKeywordsForPost rotation resets when all used", () => {
+  const cfg = parseKeywordConfig({
+    primary: ["a", "b"], secondary: [], primaryPerPost: 1, secondaryPerPost: 0, mixing: "strict",
+  });
+  const sel = selectKeywordsForPost(cfg, ["a", "b"]);
+  assert.equal(sel.primaryKeywords.length, 1, "still produces a keyword after full cycle");
+});
+
+test("selectKeywordsForPost flexible: any keyword can be primary", () => {
+  const cfg = parseKeywordConfig({
+    primary: ["a"], secondary: ["x", "y", "z", "w", "v"],
+    primaryPerPost: 1, secondaryPerPost: 2, mixing: "flexible",
+  });
+  // Run several times — with a 6-entry pool, primary should sometimes not be "a"
+  const primariesSeen = new Set();
+  for (let i = 0; i < 40; i++) {
+    const sel = selectKeywordsForPost(cfg, []);
+    primariesSeen.add(sel.primaryKeywords[0]);
+    assert.equal(sel.primaryKeywords.length + sel.secondaryKeywords.length, 3, "total count respected");
+    const all = [...sel.primaryKeywords, ...sel.secondaryKeywords];
+    assert.equal(new Set(all.map((k) => k.toLowerCase())).size, all.length, "no overlap between roles in one post");
+  }
+  assert.ok(primariesSeen.size > 1, "flexible mode varies the primary across the combined pool");
+});
+
+test("normalizeKeywordConfigForSave keeps arrays as arrays, objects as objects", () => {
+  assert.deepEqual(normalizeKeywordConfigForSave(["a", "b"]), ["a", "b"]);
+  const obj = normalizeKeywordConfigForSave({ primary: ["a"], secondary: [], primaryPerPost: 1, secondaryPerPost: 1, mixing: "flexible" });
+  assert.equal(obj.mixing, "flexible");
+  assert.deepEqual(obj.primary, ["a"]);
+});
+
+test("primariesFromJob reads brief array, singular, or targetKeywords fallback", () => {
+  assert.deepEqual(primariesFromJob({ brief: { primaryKeywords: ["a", "b"] } }), ["a", "b"]);
+  assert.deepEqual(primariesFromJob({ brief: { primaryKeyword: "solo" } }), ["solo"]);
+  assert.deepEqual(primariesFromJob({ targetKeywords: ["t1", "t2"] }), ["t1"]);
+  assert.deepEqual(primariesFromJob({}), []);
+});
+
+test("settings round-trip: structured keyword config survives save + read", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  const kwCfg = {
+    primary: ["brake repair", "winter tires"],
+    secondary: ["mechanic scarborough"],
+    primaryPerPost: 1,
+    secondaryPerPost: 1,
+    mixing: "strict",
+  };
+  await upsertAgentSettings(CID, { seedKeywords: kwCfg });
+  const after = await getAgentSettings(CID);
+  assert.deepEqual(after.keywordConfig.primary, ["brake repair", "winter tires"]);
+  assert.equal(after.keywordConfig.mixing, "strict");
+  assert.equal(after.keywordConfig.primaryPerPost, 1);
+});
+
+test("generation with configured keywords: job brief carries assigned primaries", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{
+    id: "s1", clientId: CID, ...SETTINGS,
+    seedKeywords: {
+      primary: ["brake repair", "winter tires"],
+      secondary: ["mechanic scarborough", "car care"],
+      primaryPerPost: 1, secondaryPerPost: 1, mixing: "strict",
+    },
+  }]);
+  __programResponse(JSON.stringify({
+    topic: "Winter tires in Scarborough",
+    primaryKeywords: ["winter tires"],
+    secondaryKeywords: ["mechanic scarborough"],
+    searchIntent: "commercial",
+  }));
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.equal(job.brief.primaryKeywords.length, 1, "exactly one primary per settings");
+  assert.ok(["brake repair", "winter tires"].includes(job.brief.primaryKeywords[0]), "primary comes from configured list");
+  assert.equal(job.brief.secondaryKeywords.length, 1, "exactly one secondary per settings");
+  assert.ok(["mechanic scarborough", "car care"].includes(job.brief.secondaryKeywords[0]), "secondary comes from configured list");
+  assert.equal(job.status, JOB_STATUS.PENDING_APPROVAL);
+});
+
+test("generation rotation: second post picks the other primary", async () => {
+  __reset(); __resetProgrammed();
+  __seed("wehowareClient", [{ id: CID, name: "Rapid Fix" }]);
+  __seed("wehowareSeoAgentSetting", [{
+    id: "s1", clientId: CID, ...SETTINGS,
+    seedKeywords: {
+      primary: ["alpha keyword", "beta keyword"],
+      secondary: [], primaryPerPost: 1, secondaryPerPost: 0, mixing: "strict",
+    },
+  }]);
+  // Pre-seed a job that already used both except one — deterministic rotation check
+  __seed("wehowareSeoContentJob", [{
+    id: "j-prev", clientId: CID, status: "published", topic: "old", createdAt: new Date(),
+    brief: { primaryKeywords: ["alpha keyword"] }, targetKeywords: ["alpha keyword"],
+  }]);
+  __programResponse(JSON.stringify({
+    topic: "Beta topic", primaryKeywords: ["beta keyword"], secondaryKeywords: [], searchIntent: "commercial",
+  }));
+  __programResponse(postJson(true));
+  const job = await generateNow(CID);
+  assert.deepEqual(job.brief.primaryKeywords, ["beta keyword"], "unused primary must be chosen");
+});
+
+test("qualityGate multi-primary: missing primary in body fails that check", () => {
+  const draft = makeGoodPost("brake repair");
+  const gate = qualityGate(draft, { primaryKeywords: ["brake repair", "winter tires"] }, SETTINGS, []);
+  const multi = gate.checks.find((c) => c.name === "all_primary_keywords_in_body");
+  assert.ok(multi, "multi-primary check exists");
+  assert.equal(multi.ok, false, "winter tires absent from body");
+});
+
+test("qualityGate secondary coverage check appears when secondaries assigned", () => {
+  const draft = makeGoodPost("brake repair");
+  const gate = qualityGate(draft, { primaryKeywords: ["brake repair"], secondaryKeywords: ["mechanic scarborough"] }, SETTINGS, []);
+  const cov = gate.checks.find((c) => c.name === "secondary_keyword_coverage");
+  assert.ok(cov, "coverage check exists");
+  assert.equal(cov.ok, false, "secondary not in body → fails when below half coverage");
+});

@@ -99,14 +99,19 @@ export async function generateNow(clientId, { trigger = "manual" } = {}) {
   const settings = await getAgentSettings(clientId);
   const topicInfo = await pickTopic(clientId, settings);
 
+  const primaryKeywords = Array.isArray(topicInfo.primaryKeywords) && topicInfo.primaryKeywords.length
+    ? topicInfo.primaryKeywords
+    : [topicInfo.primaryKeyword].filter(Boolean);
+
   const job = await prisma.wehowareSeoContentJob.create({
     data: {
       clientId,
       topic: topicInfo.topic,
-      targetKeywords: [topicInfo.primaryKeyword, ...(topicInfo.secondaryKeywords || [])],
+      targetKeywords: [...primaryKeywords, ...(topicInfo.secondaryKeywords || [])],
       autonomyMode: settings.contentAutonomy,
       brief: {
-        primaryKeyword: topicInfo.primaryKeyword,
+        primaryKeywords,
+        primaryKeyword: primaryKeywords[0] || "",
         secondaryKeywords: topicInfo.secondaryKeywords || [],
         searchIntent: topicInfo.searchIntent,
         trigger,
@@ -133,10 +138,14 @@ export async function executeJob(jobId) {
   });
 
   try {
+    const primaryKeywords = Array.isArray(job.brief?.primaryKeywords) && job.brief.primaryKeywords.length
+      ? job.brief.primaryKeywords
+      : [job.brief?.primaryKeyword || job.targetKeywords?.[0] || job.topic].filter(Boolean);
     const topicInfo = {
       topic: job.topic,
-      primaryKeyword: job.brief?.primaryKeyword || job.targetKeywords?.[0] || job.topic,
-      secondaryKeywords: job.brief?.secondaryKeywords || (job.targetKeywords || []).slice(1),
+      primaryKeywords,
+      primaryKeyword: primaryKeywords[0] || "",
+      secondaryKeywords: job.brief?.secondaryKeywords || (job.targetKeywords || []).slice(primaryKeywords.length),
       searchIntent: job.brief?.searchIntent || "informational",
     };
 

@@ -9,6 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { callLLM } from "@/lib/llm-providers/index";
 import { parseJsonResponse } from "@/lib/llm-providers/json-sanitizer";
 import { researchHotTopics, formatResearchForPrompt } from "./research.js";
+import { parseKeywordConfig, selectKeywordsForPost, primariesFromJob } from "./keywords.js";
 
 export function slugify(text) {
   return String(text || "")
@@ -45,7 +46,30 @@ export async function pickTopic(clientId, settings) {
     select: { companyName: true, website: true, industry: true },
   });
 
-  let seeds = settings.seedKeywords.length ? [...settings.seedKeywords] : ["our services"];
+  // Keyword configuration — primary/secondary pools, per-post counts, mixing.
+  const kwCfg = parseKeywordConfig(settings.seedKeywords);
+  const configured = kwCfg.primary.length + kwCfg.secondary.length > 0;
+
+  // Rotation bookkeeping: prefer primaries not used in recent jobs.
+  let recentlyUsedPrimary = [];
+  try {
+    const recentJobs = await prisma.wehowareSeoContentJob.findMany({
+      where: { clientId },
+      orderBy: { createdAt: "desc" },
+      take: 100,
+      select: { brief: true, targetKeywords: true },
+    });
+    for (const j of recentJobs) {
+      for (const kw of primariesFromJob(j)) {
+        const w = String(kw).toLowerCase();
+        if (!recentlyUsedPrimary.includes(w)) recentlyUsedPrimary.push(w);
+      }
+    }
+  } catch { /* jobs table optional in tests */ }
+
+  const chosen = selectKeywordsForPost(kwCfg, recentlyUsedPrimary);
+
+  let seeds = kwCfg.primary.length ? [...kwCfg.primary] : ["our services"];
   const areas = settings.serviceAreas.length ? settings.serviceAreas : [];
 
   if (settings.useAnalyserKeywords !== false) {
@@ -63,6 +87,8 @@ export async function pickTopic(clientId, settings) {
           if (word && !seeds.includes(word)) seeds.push(word);
         }
       }
+      // Refresh the selection pools with analyser additions so the topic
+      // context is complete (selection itself already happened above).
     } catch { /* keywords table optional */ }
   }
 
@@ -82,12 +108,18 @@ seasonal needs, weather-driven problems, upcoming holidays or deadlines a
 local customer would be searching about THIS week. Timely beats generic.
 
 Business: ${client?.companyName || "unknown"}${client?.industry ? ` (${client.industry})` : ""}
-Seed keywords: ${JSON.stringify(seeds)}
 Service areas: ${JSON.stringify(areas)}
+Full keyword universe for context: ${JSON.stringify(seeds)}
 Already-covered recent titles (DO NOT repeat or closely paraphrase these):
 ${recentTitles.map((t) => `- ${t}`).join("\n") || "(none yet)"}
-
-Choose ONE new blog topic that:
+${configured ? `
+ASSIGNED KEYWORDS FOR THIS POST — mandatory, chosen by the content strategist:
+- Primary keyword(s) the post MUST be built around: ${JSON.stringify(chosen.primaryKeywords)}
+${chosen.secondaryKeywords.length ? `- Secondary keyword(s) to weave in naturally: ${JSON.stringify(chosen.secondaryKeywords)}` : "- (no secondary keywords assigned)"}
+Choose a topic angle that fits these exact keywords. Do not substitute different keywords.
+` : `
+No keywords are configured — you must invent appropriate target keywords.
+`}Choose ONE new blog topic that:
 - Targets a search query a local customer would actually type
 - Is specific (seasonal, problem-focused, or service+location), not generic
 - Does not duplicate any recent title
@@ -97,8 +129,8 @@ ${researchBlock}${bannedTopics.length ? `
 Respond with valid JSON only:
 {
   "topic": "the working title/angle",
-  "primaryKeyword": "main search phrase to target",
-  "secondaryKeywords": ["2-4 supporting phrases"],
+  "primaryKeywords": ${configured ? JSON.stringify(chosen.primaryKeywords) : '["main search phrase to target"]'},
+  "secondaryKeywords": ${configured ? JSON.stringify(chosen.secondaryKeywords) : '["2-4 supporting phrases"]'},
   "searchIntent": "informational|commercial|local",
   "rationale": "one sentence"
 }`;
@@ -111,13 +143,27 @@ Respond with valid JSON only:
     });
     const envelope = parseJsonResponse(result.content);
     const parsed = envelope?.data ?? envelope;
-    if (parsed?.topic && parsed?.primaryKeyword) {
+    const llmPrimaries = Array.isArray(parsed?.primaryKeywords)
+      ? parsed.primaryKeywords
+      : parsed?.primaryKeyword
+        ? [parsed.primaryKeyword]
+        : [];
+    if (parsed?.topic && llmPrimaries.length) {
+      // When keywords are configured, the assignment wins — the LLM only
+      // chooses the angle. Never let it silently substitute keywords.
+      const primaryKeywords = configured && chosen.primaryKeywords.length
+        ? chosen.primaryKeywords
+        : llmPrimaries.slice(0, 3).map((k) => String(k).slice(0, 120));
+      const secondaryKeywords = configured
+        ? chosen.secondaryKeywords
+        : Array.isArray(parsed.secondaryKeywords)
+          ? parsed.secondaryKeywords.slice(0, 5).map(String)
+          : [];
       return {
         topic: String(parsed.topic).slice(0, 400),
-        primaryKeyword: String(parsed.primaryKeyword).slice(0, 200),
-        secondaryKeywords: Array.isArray(parsed.secondaryKeywords)
-          ? parsed.secondaryKeywords.slice(0, 5).map(String)
-          : [],
+        primaryKeywords,
+        primaryKeyword: primaryKeywords[0] || "",
+        secondaryKeywords,
         searchIntent: parsed.searchIntent || "informational",
         tokensUsed: result.tokensUsed || 0,
       };
@@ -127,13 +173,18 @@ Respond with valid JSON only:
   }
 
   // Deterministic fallback — rotate seeds, never repeats a recent title exactly
-  const seed = seeds.find((x) => !bannedTopics.some((b) => x.toLowerCase().includes(b))) || seeds[0] || "our services";
+  const seedPool = configured && chosen.primaryKeywords.length ? chosen.primaryKeywords : seeds;
+  const seed = seedPool.find((x) => !bannedTopics.some((b) => x.toLowerCase().includes(b))) || seedPool[0] || "our services";
   const area = areas[0] || "";
   const topic = `${seed}${area ? ` in ${area}` : ""} — what customers should know`;
+  const fbPrimaries = configured && chosen.primaryKeywords.length
+    ? chosen.primaryKeywords
+    : [area ? `${seed} ${area}` : seed];
   return {
     topic,
-    primaryKeyword: area ? `${seed} ${area}` : seed,
-    secondaryKeywords: seeds.slice(1, 4),
+    primaryKeywords: fbPrimaries,
+    primaryKeyword: fbPrimaries[0],
+    secondaryKeywords: configured ? chosen.secondaryKeywords : seeds.slice(1, 4),
     searchIntent: "informational",
     tokensUsed: 0,
     fallback: true,
@@ -169,18 +220,24 @@ export async function writePost(clientId, settings, topicInfo) {
     ? `\nService areas to naturally mention where relevant: ${settings.serviceAreas.join(", ")}`
     : "";
 
+  const primaries = Array.isArray(topicInfo.primaryKeywords) && topicInfo.primaryKeywords.length
+    ? topicInfo.primaryKeywords
+    : [topicInfo.primaryKeyword].filter(Boolean);
+  const secondaries = topicInfo.secondaryKeywords || [];
+
   const prompt = `Write a complete blog post.
 
 Topic: ${topicInfo.topic}
-Primary keyword: ${topicInfo.primaryKeyword}
-Secondary keywords: ${(topicInfo.secondaryKeywords || []).join(", ") || "(none)"}
+Primary keyword${primaries.length > 1 ? "s" : ""} (must ALL be targeted): ${primaries.join(", ")}
+Secondary keywords (weave in naturally where they fit — never stuffed): ${secondaries.join(", ") || "(none)"}
 Search intent: ${topicInfo.searchIntent || "informational"}${voice}${banned}${areas}
 
 Requirements:
 - ${wcMin}-${wcMax} words of body content
 - HTML format using only: <h2>, <h3>, <p>, <ul>, <li>, <ol>, <strong>, <em>, <a>
 - Start body directly with a strong opening paragraph (no H1, no title repeat)
-- Include the primary keyword naturally in: the first paragraph, at least one <h2>, and the closing paragraph
+- Include ${primaries.length > 1 ? "each primary keyword" : "the primary keyword"} naturally in the body; the FIRST primary keyword must appear in: the first paragraph, at least one <h2>, and the closing paragraph
+- Work secondary keywords into relevant sections — a natural mention each, no forced repetition
 - Use specific, concrete details a knowledgeable local business would know (no invented statistics, no fake testimonials, no made-up prices)
 ${settings.includeFaq !== false ? "- Include one <h2> section answering 2-4 common customer questions as an FAQ-style subsection" : "- Do NOT include an FAQ section"}
 ${ctaInstruction(settings)}
@@ -229,8 +286,13 @@ Respond with valid JSON only:
  */
 export function qualityGate(draft, topicInfo, settings, existingTitles = []) {
   const checks = [];
-  const kw = String(topicInfo.primaryKeyword || "").toLowerCase();
+  const primaries = (Array.isArray(topicInfo.primaryKeywords) && topicInfo.primaryKeywords.length
+    ? topicInfo.primaryKeywords
+    : [topicInfo.primaryKeyword].filter(Boolean)
+  ).map((k) => String(k).toLowerCase());
+  const kw = primaries[0] || "";
   const body = stripHtml(draft.contentHtml);
+  const bodyLower = body.toLowerCase();
   const words = body.split(/\s+/).filter(Boolean).length;
   const titleLower = draft.title.toLowerCase();
   const firstPara = body.slice(0, 600).toLowerCase();
@@ -251,6 +313,17 @@ export function qualityGate(draft, topicInfo, settings, existingTitles = []) {
     10
   );
   check("has_h2_structure", (draft.contentHtml.match(/<h2/gi) || []).length >= 3, 10, `${(draft.contentHtml.match(/<h2/gi) || []).length} h2 sections`);
+  if (primaries.length > 1) {
+    const missing = primaries.filter((p) => !bodyLower.includes(p));
+    check("all_primary_keywords_in_body", missing.length === 0, 5,
+      missing.length ? `missing: ${missing.join(", ")}` : "all present");
+  }
+  const secondaries = (topicInfo.secondaryKeywords || []).map((k) => String(k).toLowerCase()).filter(Boolean);
+  if (secondaries.length) {
+    const present = secondaries.filter((k2) => bodyLower.includes(k2));
+    check("secondary_keyword_coverage", present.length >= Math.ceil(secondaries.length / 2), 5,
+      `${present.length}/${secondaries.length} present`);
+  }
   check("meta_title_length", draft.metaTitle.length >= 30 && draft.metaTitle.length <= 65, 5, `${draft.metaTitle.length} chars`);
   check("meta_description_length", draft.metaDescription.length >= 120 && draft.metaDescription.length <= 165, 5, `${draft.metaDescription.length} chars`);
   check(
@@ -300,7 +373,7 @@ export async function injectInternalLinks(clientId, draft, topicInfo, settings =
       orderBy: { publishedAt: "desc" },
     }),
     prisma.wehowareService.findMany({
-      where: { clientId, status: "active" },
+      where: { clientId, active: true },
       select: { title: true, slug: true },
       take: 50,
     }).catch(() => []),

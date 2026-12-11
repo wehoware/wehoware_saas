@@ -44,6 +44,52 @@ function LinesInput({ label, value, onChange, placeholder, rows = 3 }) {
   );
 }
 
+function parseCommaList(text) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(text || "").split(",")) {
+    const kw = part.trim().replace(/\s+/g, " ");
+    if (!kw) continue;
+    const key = kw.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(kw);
+  }
+  return out;
+}
+
+/**
+ * Comma-separated keyword input with a live count badge.
+ * Keeps raw text while editing (so commas/cursor behave naturally);
+ * the parsed array is derived for display and on save.
+ */
+function CommaKeywordsInput({ label, text, onChange, placeholder, rows = 3, hint }) {
+  const keywords = parseCommaList(text);
+  return (
+    <div>
+      <div className="flex items-center justify-between">
+        <Label>{label}</Label>
+        <span className={`text-xs rounded-full px-2 py-0.5 ${keywords.length ? "bg-primary/10 text-primary font-medium" : "text-muted-foreground"}`}>
+          {keywords.length} keyword{keywords.length === 1 ? "" : "s"}
+        </span>
+      </div>
+      <Textarea rows={rows} value={text} placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)} />
+      {hint && <p className="text-xs text-muted-foreground mt-1">{hint}</p>}
+    </div>
+  );
+}
+
+function kwTextFromStored(seedKeywords, role) {
+  // Server stores either legacy array (treated as primary) or structured object.
+  if (Array.isArray(seedKeywords)) return role === "primary" ? seedKeywords.join(", ") : "";
+  if (seedKeywords && typeof seedKeywords === "object") {
+    const list = seedKeywords[role];
+    return Array.isArray(list) ? list.join(", ") : "";
+  }
+  return "";
+}
+
 export default function SeoAgentAutomation() {
   const { activeClient } = useAuth();
   const [settings, setSettings] = useState(null);
@@ -56,6 +102,8 @@ export default function SeoAgentAutomation() {
   const [actionId, setActionId] = useState(null);
   const [expandedJob, setExpandedJob] = useState(null);
   const [initialized, setInitialized] = useState(false);
+  const [kwPrimaryText, setKwPrimaryText] = useState("");
+  const [kwSecondaryText, setKwSecondaryText] = useState("");
 
   const load = useCallback(async () => {
     if (!activeClient?.id) return;
@@ -65,7 +113,19 @@ export default function SeoAgentAutomation() {
         fetch("/api/v1/seo-agent/jobs?limit=30"),
         fetch("/api/v1/blogs/categories").catch(() => null),
       ]);
-      if (sRes.ok) setSettings((await sRes.json()).settings);
+      if (sRes.ok) {
+        const loaded = (await sRes.json()).settings;
+        const stored = loaded?.seedKeywords;
+        const isObj = stored && typeof stored === "object" && !Array.isArray(stored);
+        setSettings({
+          ...loaded,
+          kwPrimaryPerPost: isObj ? stored.primaryPerPost ?? 1 : 1,
+          kwSecondaryPerPost: isObj ? stored.secondaryPerPost ?? 2 : 2,
+          kwMixing: isObj ? stored.mixing ?? "strict" : "strict",
+        });
+        setKwPrimaryText(kwTextFromStored(stored, "primary"));
+        setKwSecondaryText(kwTextFromStored(stored, "secondary"));
+      }
       if (jRes.ok) {
         const data = await jRes.json();
         setJobs(data.items || []);
@@ -96,10 +156,22 @@ export default function SeoAgentAutomation() {
   const save = async () => {
     setSaving(true);
     try {
+      const primary = parseCommaList(kwPrimaryText);
+      const secondary = parseCommaList(kwSecondaryText);
+      const payload = {
+        ...settings,
+        seedKeywords: {
+          primary,
+          secondary,
+          primaryPerPost: Math.min(3, Math.max(1, num(settings.kwPrimaryPerPost, 1))),
+          secondaryPerPost: Math.min(6, Math.max(0, num(settings.kwSecondaryPerPost, 2))),
+          mixing: settings.kwMixing === "flexible" ? "flexible" : "strict",
+        },
+      };
       const res = await fetch("/api/v1/seo-agent/settings", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(settings),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error((await res.json())?.error || "Save failed");
       toast.success(`Settings saved for ${activeClient?.name || "client"}`);
@@ -324,18 +396,53 @@ export default function SeoAgentAutomation() {
             </div>
           </Section>
 
-          <Section title="Topic strategy" description="Where the agent gets ideas for posts.">
+          <Section title="Topic strategy" description="The keywords every post is built around — comma-separated. The agent rotates through them so posts never repeat the same target.">
             <div className="grid gap-4 md:grid-cols-2">
-              <LinesInput label="Seed keywords (one per line)" rows={3}
-                value={settings.seedKeywords} onChange={(v) => update("seedKeywords", v)}
-                placeholder={"brake repair\nwinter tires\noil change"} />
-              <LinesInput label="Service areas (one per line)" rows={3}
+              <CommaKeywordsInput label="Primary keywords — the money keywords posts are built around"
+                text={kwPrimaryText} onChange={setKwPrimaryText}
+                placeholder="brake repair, oil change, winter tires"
+                hint="Each post targets these as its main search terms, one (or more) at a time, rotating through the list." />
+              <CommaKeywordsInput label="Secondary keywords — supporting terms woven into posts"
+                text={kwSecondaryText} onChange={setKwSecondaryText}
+                placeholder="car maintenance cost, auto shop scarborough, mechanic near me"
+                hint="Supporting phrases the writer works naturally into each post alongside the primary target." />
+            </div>
+            <div className="grid gap-4 md:grid-cols-3">
+              <div>
+                <Label>Primary keywords per post</Label>
+                <Input type="number" min={1} max={3} value={settings.kwPrimaryPerPost ?? 1}
+                  onChange={(e) => update("kwPrimaryPerPost", num(e.target.value, 1))} />
+                <p className="text-xs text-muted-foreground mt-1">Best practice is 1 — one page, one main keyword. Raise to 2-3 only for closely-related variants.</p>
+              </div>
+              <div>
+                <Label>Secondary keywords per post</Label>
+                <Input type="number" min={0} max={6} value={settings.kwSecondaryPerPost ?? 2}
+                  onChange={(e) => update("kwSecondaryPerPost", num(e.target.value, 2))} />
+                <p className="text-xs text-muted-foreground mt-1">How many supporting keywords each post weaves in. 0 disables secondary targeting.</p>
+              </div>
+              <div>
+                <Label>Keyword mixing</Label>
+                <select className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+                  value={settings.kwMixing || "strict"}
+                  onChange={(e) => update("kwMixing", e.target.value)}>
+                  <option value="strict">Strict — roles never mix</option>
+                  <option value="flexible">Flexible — pools can mix</option>
+                </select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  {settings.kwMixing === "flexible"
+                    ? "Flexible: primary and secondary merge into one pool — any keyword can become a post's main target. Use when your lists overlap."
+                    : "Strict: primaries are always the main target, secondaries only support. Use when the roles are clearly different."}
+                </p>
+              </div>
+            </div>
+            <div className="grid gap-4 md:grid-cols-2">
+              <LinesInput label="Service areas (one per line)" rows={2}
                 value={settings.serviceAreas} onChange={(v) => update("serviceAreas", v)}
                 placeholder={"Scarborough\nToronto"} />
-            </div>
-            <div className="flex items-center gap-2">
-              <Switch checked={settings.useAnalyserKeywords !== false} onCheckedChange={(v) => update("useAnalyserKeywords", v)} />
-              <Label>Also use keywords from the SEO analyser&apos;s keyword tracker as seeds</Label>
+              <div className="flex items-center gap-2 pt-6">
+                <Switch checked={settings.useAnalyserKeywords !== false} onCheckedChange={(v) => update("useAnalyserKeywords", v)} />
+                <Label>Also use keywords from the SEO analyser&apos;s keyword tracker for topic context</Label>
+              </div>
             </div>
           </Section>
 

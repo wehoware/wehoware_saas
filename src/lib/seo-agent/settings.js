@@ -2,6 +2,7 @@
  * Per-client SEO agent settings helpers.
  */
 import { prisma } from "@/lib/prisma";
+import { parseKeywordConfig, normalizeKeywordConfigForSave } from "./keywords.js";
 
 export const CONTENT_AUTONOMY = ["draft_only", "approve_then_publish", "full_auto"];
 export const FIX_AUTONOMY = ["suggest", "auto_apply"];
@@ -41,7 +42,9 @@ export async function getAgentSettings(clientId) {
   const row = await prisma.wehowareSeoAgentSetting.findUnique({
     where: { clientId },
   });
-  if (!row) return { ...DEFAULTS, clientId };
+  if (!row) {
+    return { ...DEFAULTS, clientId, keywordConfig: parseKeywordConfig(DEFAULTS.seedKeywords) };
+  }
   return {
     ...DEFAULTS,
     ...row,
@@ -50,6 +53,7 @@ export async function getAgentSettings(clientId) {
     serviceAreas: row.serviceAreas || [],
     publishDays: row.publishDays?.length ? row.publishDays : DEFAULTS.publishDays,
     bannedTopics: row.bannedTopics || [],
+    keywordConfig: parseKeywordConfig(row.seedKeywords),
   };
 }
 
@@ -88,8 +92,16 @@ export async function upsertAgentSettings(clientId, input) {
   if (data.maxPostsPerDay !== undefined) {
     data.maxPostsPerDay = Math.min(5, Math.max(1, Number(data.maxPostsPerDay) || 1));
   }
-  for (const k of ["bannedPhrases", "seedKeywords", "serviceAreas", "publishDays", "bannedTopics"]) {
+  for (const k of ["bannedPhrases", "serviceAreas", "publishDays", "bannedTopics"]) {
     if (data[k] !== undefined && !Array.isArray(data[k])) delete data[k];
+  }
+  // seedKeywords accepts the legacy array OR the structured keyword-config object
+  if (data.seedKeywords !== undefined) {
+    if (Array.isArray(data.seedKeywords) || (data.seedKeywords && typeof data.seedKeywords === "object")) {
+      data.seedKeywords = normalizeKeywordConfigForSave(data.seedKeywords);
+    } else {
+      delete data.seedKeywords;
+    }
   }
   if (data.targetWordCountMin !== undefined) {
     data.targetWordCountMin = Math.min(3000, Math.max(300, Number(data.targetWordCountMin) || 900));

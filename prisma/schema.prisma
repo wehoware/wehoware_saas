@@ -90,6 +90,11 @@ model WehowareClient {
   crmContactLists    WehowareCrmContactList[]
   crmDeals           WehowareCrmDeal[]
   crmContactListMemberships WehowareCrmContactListMembership[]
+  crmSyncRuns        WehowareCrmSyncRun[]
+  crmWorkflows       WehowareCrmWorkflow[]
+  crmWorkflowRuns    WehowareCrmWorkflowRun[]
+  crmCampaigns       WehowareCrmCampaign[]
+  crmCampaignRecipients WehowareCrmCampaignRecipient[]
   attachments        WehowareAttachment[]
   agentSessions      WehowareAgentSession[]
   agentMessages      WehowareAgentMessage[]
@@ -2630,6 +2635,10 @@ model WehowareCrmContact {
   notes                     String?                     @db.Text
   tags                      Json?
   customFields              Json?                       @map("custom_fields")
+  score                     Int                         @default(0)
+  scoreAdjustment           Int                         @default(0) @map("score_adjustment")
+  phoneNormalized           String?                     @map("phone_normalized") @db.VarChar(20)
+  externalRefs              Json?                       @map("external_refs")
   assignedTo                String?                     @map("assigned_to") @db.VarChar(36)
   active                    Boolean                     @default(true)
   createdAt                 DateTime                    @default(now()) @map("created_at")
@@ -2645,6 +2654,8 @@ model WehowareCrmContact {
   activities                WehowareCrmActivity[]
   deals                     WehowareCrmDeal[]
   listMemberships           WehowareCrmContactListMembership[]
+  campaignRecipients        WehowareCrmCampaignRecipient[]
+  workflowRuns              WehowareCrmWorkflowRun[]
 
   @@unique([clientId, email])
   @@index([clientId])
@@ -2652,6 +2663,8 @@ model WehowareCrmContact {
   @@index([status])
   @@index([source])
   @@index([active])
+  @@index([phoneNormalized], map: "wehoware_crm_contacts_phone_normalized_idx")
+  @@index([score], map: "wehoware_crm_contacts_score_idx")
   @@index([assignedTo], map: "wehoware_crm_contacts_assigned_to_fkey")
   @@index([createdBy], map: "wehoware_crm_contacts_created_by_fkey")
   @@index([updatedBy], map: "wehoware_crm_contacts_updated_by_fkey")
@@ -2798,6 +2811,7 @@ model WehowareCrmContactList {
   description String?                            @db.Text
   color       String?                            @db.VarChar(20)
   filters     Json?
+  isSmart     Boolean                            @default(false) @map("is_smart")
   active      Boolean                            @default(true)
   createdAt   DateTime                           @default(now()) @map("created_at")
   updatedAt   DateTime                           @updatedAt @map("updated_at")
@@ -2832,6 +2846,141 @@ model WehowareCrmContactListMembership {
   @@index([contactId])
   @@index([clientId])
   @@map("wehoware_crm_contact_list_memberships")
+}
+
+// ─── CRM Automation & Ingestion (additive, multi-tenant) ───────
+
+/**
+ * One row per connector sync execution — observability for the data-source
+ * ingestion framework (which connector ran for which client, what it did).
+ */
+model WehowareCrmSyncRun {
+  id               String    @id @default(uuid()) @db.VarChar(36)
+  clientId         String    @map("client_id") @db.VarChar(36)
+  integrationId    String?   @map("integration_id") @db.VarChar(36)
+  connector        String    @db.VarChar(50)
+  status           String    @default("running") @db.VarChar(20)
+  startedAt        DateTime  @default(now()) @map("started_at")
+  finishedAt       DateTime? @map("finished_at")
+  itemsFetched     Int       @default(0) @map("items_fetched")
+  contactsCreated  Int       @default(0) @map("contacts_created")
+  contactsUpdated  Int       @default(0) @map("contacts_updated")
+  activitiesLogged Int       @default(0) @map("activities_logged")
+  error            String?   @db.Text
+  meta             Json?
+
+  client           WehowareClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([clientId])
+  @@index([integrationId], map: "wehoware_crm_sync_runs_integration_idx")
+  @@index([connector])
+  @@index([startedAt], map: "wehoware_crm_sync_runs_started_at_idx")
+  @@map("wehoware_crm_sync_runs")
+}
+
+/**
+ * Automation workflow: trigger + conditions + actions, all per-client config
+ * in JSON so any tenant can compose their own without code changes.
+ */
+model WehowareCrmWorkflow {
+  id            String    @id @default(uuid()) @db.VarChar(36)
+  clientId      String    @map("client_id") @db.VarChar(36)
+  name          String    @db.VarChar(255)
+  description   String?   @db.Text
+  triggerType   String    @map("trigger_type") @db.VarChar(50)
+  triggerConfig Json?     @map("trigger_config")
+  conditions    Json?
+  actions       Json
+  enabled       Boolean   @default(true)
+  runCount      Int       @default(0) @map("run_count")
+  lastRunAt     DateTime? @map("last_run_at")
+  active        Boolean   @default(true)
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  createdBy     String?   @map("created_by") @db.VarChar(36)
+
+  client        WehowareClient         @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  runs          WehowareCrmWorkflowRun[]
+
+  @@index([clientId])
+  @@index([enabled])
+  @@index([triggerType], map: "wehoware_crm_workflows_trigger_type_idx")
+  @@map("wehoware_crm_workflows")
+}
+
+model WehowareCrmWorkflowRun {
+  id             String   @id @default(uuid()) @db.VarChar(36)
+  workflowId     String   @map("workflow_id") @db.VarChar(36)
+  clientId       String   @map("client_id") @db.VarChar(36)
+  contactId      String?  @map("contact_id") @db.VarChar(36)
+  triggerType    String   @map("trigger_type") @db.VarChar(50)
+  triggerContext Json?    @map("trigger_context")
+  status         String   @default("success") @db.VarChar(20)
+  actionsLog     Json?    @map("actions_log")
+  error          String?  @db.Text
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  workflow       WehowareCrmWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  contact        WehowareCrmContact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  client         WehowareClient      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([workflowId])
+  @@index([clientId])
+  @@index([contactId])
+  @@index([createdAt], map: "wehoware_crm_workflow_runs_created_at_idx")
+  @@map("wehoware_crm_workflow_runs")
+}
+
+/**
+ * Outbound campaign (email channel first) targeting a static or smart list.
+ */
+model WehowareCrmCampaign {
+  id              String    @id @default(uuid()) @db.VarChar(36)
+  clientId        String    @map("client_id") @db.VarChar(36)
+  name            String    @db.VarChar(255)
+  channel         String    @default("email") @db.VarChar(20)
+  subject         String?   @db.VarChar(500)
+  bodyHtml        String?   @db.LongText @map("body_html")
+  fromName        String?   @map("from_name") @db.VarChar(255)
+  listId          String?   @map("list_id") @db.VarChar(36)
+  status          String    @default("draft") @db.VarChar(20)
+  scheduledAt     DateTime? @map("scheduled_at")
+  sentAt          DateTime? @map("sent_at")
+  totalRecipients Int       @default(0) @map("total_recipients")
+  sentCount       Int       @default(0) @map("sent_count")
+  failedCount     Int       @default(0) @map("failed_count")
+  active          Boolean   @default(true)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  createdBy       String?   @map("created_by") @db.VarChar(36)
+
+  client          WehowareClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  recipients      WehowareCrmCampaignRecipient[]
+
+  @@index([clientId])
+  @@index([status])
+  @@map("wehoware_crm_campaigns")
+}
+
+model WehowareCrmCampaignRecipient {
+  id         String    @id @default(uuid()) @db.VarChar(36)
+  campaignId String    @map("campaign_id") @db.VarChar(36)
+  contactId  String    @map("contact_id") @db.VarChar(36)
+  clientId   String    @map("client_id") @db.VarChar(36)
+  email      String?   @db.VarChar(255)
+  status     String    @default("pending") @db.VarChar(20)
+  error      String?   @db.Text
+  sentAt     DateTime? @map("sent_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  campaign   WehowareCrmCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact    WehowareCrmContact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  client     WehowareClient      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, contactId])
+  @@index([clientId])
+  @@index([status])
+  @@map("wehoware_crm_campaign_recipients")
 }
 
 // ─── AI Agent Tables (synced from RDS) ─────────────────────────

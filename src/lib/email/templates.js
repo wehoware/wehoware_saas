@@ -167,6 +167,21 @@ const TEMPLATES = {
     return { subject, html, text: bodyText };
   },
 
+  // CRM campaigns: admin-authored HTML passes through inside the standard
+  // shell. Personalization tokens are already substituted by the campaign
+  // engine before rendering — this template must not escape them away.
+  "crm.campaign": (ctx) => {
+    const subject = ctx.subject || "Newsletter";
+    const bodyHtml = ctx.bodyHtml || "";
+    const text = ctx.text || bodyHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const html = shell({
+      title: subject,
+      bodyHtml,
+      footer: ctx.footer || "You are receiving this email because you are a contact of ours.",
+    });
+    return { subject, html, text };
+  },
+
   "invoice.share": (ctx) => {
     const { invoice_number, client_name, total, currency, due_date, billing_start_date, billing_end_date, company_name, share_url } = ctx;
     const billingPeriod = billing_start_date || billing_end_date

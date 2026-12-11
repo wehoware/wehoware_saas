@@ -6,6 +6,8 @@
  */
 import { NextResponse } from "next/server";
 import { withAuth } from "../../../../utils/auth-middleware";
+import { fireCrmTrigger } from "@/lib/crm-workflows.js";
+import { recomputeContactScore } from "@/lib/crm-scoring.js";
 
 const VALID_STATUSES = new Set(["Open", "Won", "Lost"]);
 
@@ -160,6 +162,24 @@ export const PUT = withAuth(
           pipeline: { select: { id: true, name: true } },
         },
       });
+
+      // Automation: fire deal_stage_changed only on an actual stage move.
+      if (data.stageId && data.stageId !== existing.stageId && updated.contact?.id) {
+        try {
+          const fullContact = await prisma.wehowareCrmContact.findUnique({ where: { id: updated.contact.id } });
+          if (fullContact) {
+            await fireCrmTrigger(clientId, "deal_stage_changed", {
+              contact: fullContact,
+              deal: updated,
+              fromStageId: existing.stageId,
+              toStageId: data.stageId,
+            });
+            await recomputeContactScore(clientId, fullContact.id);
+          }
+        } catch (triggerErr) {
+          console.error("[PUT /api/v1/crm/deals/[id]] trigger error:", triggerErr?.message || triggerErr);
+        }
+      }
 
       return NextResponse.json({ data: serializeDeal(updated) });
     } catch (err) {

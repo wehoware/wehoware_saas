@@ -52,6 +52,22 @@ function makeEmptyStore() {
     wehowareSeoAgentSetting: [],
     wehowareSeoContentJob: [],
     wehowareBlogFaq: [],
+    wehowareIntegration: [],
+    wehowareIntegrationProvider: [],
+    wehowareSetting: [],
+    wehowareCallEvent: [],
+    wehowareCrmContact: [],
+    wehowareCrmActivity: [],
+    wehowareCrmDeal: [],
+    wehowareCrmPipeline: [],
+    wehowareCrmPipelineStage: [],
+    wehowareCrmContactList: [],
+    wehowareCrmContactListMembership: [],
+    wehowareCrmSyncRun: [],
+    wehowareCrmWorkflow: [],
+    wehowareCrmWorkflowRun: [],
+    wehowareCrmCampaign: [],
+    wehowareCrmCampaignRecipient: [],
   };
 }
 
@@ -154,6 +170,11 @@ function matchesWhere(row, where) {
       }
       if (handled) continue;
     }
+    if (condition instanceof Date) {
+      const rowTime = row[key] instanceof Date ? row[key].getTime() : null;
+      if (rowTime !== condition.getTime()) return false;
+      continue;
+    }
     if (row[key] !== condition) return false;
   }
   return true;
@@ -180,6 +201,15 @@ function applyInclude(row, include, modelKey) {
   if (!include) return row;
   const out = { ...row };
   for (const [relation, config] of Object.entries(include)) {
+    if (relation === "_count" && config?.select) {
+      out._count = {};
+      for (const rel of Object.keys(config.select)) {
+        const resolver = RELATIONS[modelKey]?.[rel];
+        const related = resolver ? resolver(row) : [];
+        out._count[rel] = Array.isArray(related) ? related.length : related ? 1 : 0;
+      }
+      continue;
+    }
     const resolver = RELATIONS[modelKey]?.[relation];
     if (!resolver) continue;
     const related = resolver(row);
@@ -199,6 +229,47 @@ function applyInclude(row, include, modelKey) {
 // Relation resolvers — tell the mock how to eager-load relations.
 // -----------------------------------------------------------------
 const RELATIONS = {
+  wehowareCrmWorkflowRun: {
+    contact(row) {
+      return store.wehowareCrmContact.find((c) => c.id === row.contactId) || null;
+    },
+  },
+  wehowareCrmCampaignRecipient: {
+    contact(row) {
+      return store.wehowareCrmContact.find((c) => c.id === row.contactId) || null;
+    },
+  },
+  wehowareIntegration: {
+    provider(row) {
+      return store.wehowareIntegrationProvider.find((p) => p.id === row.providerId) || null;
+    },
+  },
+  wehowareCrmContactListMembership: {
+    contact(row) {
+      return store.wehowareCrmContact.find((c) => c.id === row.contactId) || null;
+    },
+  },
+  wehowareCrmDeal: {
+    contact(row) {
+      return store.wehowareCrmContact.find((c) => c.id === row.contactId) || null;
+    },
+  },
+  wehowareCrmContact: {
+    deals(row) {
+      return store.wehowareCrmDeal.filter((d) => d.contactId === row.id);
+    },
+    activities(row) {
+      return store.wehowareCrmActivity.filter((a) => a.contactId === row.id);
+    },
+    listMemberships(row) {
+      return store.wehowareCrmContactListMembership.filter((m) => m.contactId === row.id);
+    },
+  },
+  wehowareCrmContactList: {
+    memberships(row) {
+      return store.wehowareCrmContactListMembership.filter((m) => m.listId === row.id);
+    },
+  },
   wehowareBill: {
     vendor(row) {
       return store.wehowareVendor.find((v) => v.id === row.vendorId) || null;
@@ -317,6 +388,53 @@ const RELATIONS = {
 // Default column values that match the Prisma schema's `@default(...)`.
 // The handlers assume these are populated by the DB so the mock must too.
 const DEFAULTS = {
+  wehowareCrmDeal: {
+    status: "Open",
+    active: true,
+  },
+  wehowareCrmPipelineStage: {
+    active: true,
+  },
+  wehowareCrmPipeline: {
+    active: true,
+  },
+  wehowareCrmActivity: {
+    active: true,
+  },
+  wehowareCrmContact: {
+    type: "Lead",
+    status: "New",
+    source: "Manual",
+    active: true,
+    score: 0,
+    scoreAdjustment: 0,
+  },
+  wehowareCrmWorkflow: {
+    enabled: true,
+    active: true,
+    runCount: 0,
+  },
+  wehowareCrmCampaign: {
+    channel: "email",
+    status: "draft",
+    totalRecipients: 0,
+    sentCount: 0,
+    failedCount: 0,
+    active: true,
+  },
+  wehowareCrmCampaignRecipient: {
+    status: "pending",
+  },
+  wehowareCrmSyncRun: {
+    status: "running",
+    itemsFetched: 0,
+    contactsCreated: 0,
+    contactsUpdated: 0,
+    activitiesLogged: 0,
+  },
+  wehowareIntegration: {
+    status: "Active",
+  },
   wehowareBill: {
     amountPaid: 0,
     subtotal: 0,
@@ -454,6 +572,23 @@ const DEFAULTS = {
   },
 };
 
+function applyUpdateData(row, data) {
+  for (const [field, value] of Object.entries(data)) {
+    if (value && typeof value === "object" && !(value instanceof Date) && !Array.isArray(value)) {
+      if ("increment" in value) {
+        row[field] = (row[field] || 0) + value.increment;
+        continue;
+      }
+      if ("decrement" in value) {
+        row[field] = (row[field] || 0) - value.decrement;
+        continue;
+      }
+    }
+    row[field] = value;
+  }
+  row.updatedAt = new Date();
+}
+
 function applyDefaults(key, data) {
   return { ...(DEFAULTS[key] ?? {}), ...data };
 }
@@ -517,7 +652,7 @@ function makeModel(key) {
         err.code = "P2025";
         throw err;
       }
-      Object.assign(row, data, { updatedAt: new Date() });
+      applyUpdateData(row, data);
       return applyInclude(clone(row), include, key);
     },
     async upsert({ where, update, create, include }) {
@@ -569,7 +704,7 @@ function makeModel(key) {
       let count = 0;
       for (const row of store[key]) {
         if (matchesWhere(row, where)) {
-          Object.assign(row, data, { updatedAt: new Date() });
+          applyUpdateData(row, data);
           count += 1;
         }
       }
@@ -638,6 +773,22 @@ export const prisma = {
   wehowareSeoAgentSetting: makeModel("wehowareSeoAgentSetting"),
   wehowareSeoContentJob: makeModel("wehowareSeoContentJob"),
   wehowareBlogFaq: makeModel("wehowareBlogFaq"),
+  wehowareIntegration: makeModel("wehowareIntegration"),
+  wehowareIntegrationProvider: makeModel("wehowareIntegrationProvider"),
+  wehowareSetting: makeModel("wehowareSetting"),
+  wehowareCallEvent: makeModel("wehowareCallEvent"),
+  wehowareCrmContact: makeModel("wehowareCrmContact"),
+  wehowareCrmActivity: makeModel("wehowareCrmActivity"),
+  wehowareCrmDeal: makeModel("wehowareCrmDeal"),
+  wehowareCrmPipeline: makeModel("wehowareCrmPipeline"),
+  wehowareCrmPipelineStage: makeModel("wehowareCrmPipelineStage"),
+  wehowareCrmContactList: makeModel("wehowareCrmContactList"),
+  wehowareCrmContactListMembership: makeModel("wehowareCrmContactListMembership"),
+  wehowareCrmSyncRun: makeModel("wehowareCrmSyncRun"),
+  wehowareCrmWorkflow: makeModel("wehowareCrmWorkflow"),
+  wehowareCrmWorkflowRun: makeModel("wehowareCrmWorkflowRun"),
+  wehowareCrmCampaign: makeModel("wehowareCrmCampaign"),
+  wehowareCrmCampaignRecipient: makeModel("wehowareCrmCampaignRecipient"),
 
   async $queryRaw(strings, ...values) {
     // Simplified mock for the lowStock query

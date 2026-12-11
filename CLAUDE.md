@@ -186,8 +186,17 @@ src/
 **Environment:** DATABASE_URL (MySQL), NEXTAUTH_SECRET, CRON_SECRET (for cron job auth)
 
 **CRM Module:**
-- API: `/api/v1/crm/*` — Contacts, Pipelines, Deals, Activities, Lists, Dashboard
-- Bridge: `src/lib/crm-bridge.js` — Deduplicates and creates CRM contacts from external sources (form submissions, appointments, social inbox conversations, legacy inquiries)
+- API: `/api/v1/crm/*` — Contacts, Pipelines, Deals, Activities, Lists, Dashboard, Data Sources, Workflows, Campaigns
+- Bridge: `src/lib/crm-bridge.js` — Dedupe (externalRefs identity → email → normalized phone) and upsert CRM contacts from any source. `upsertCrmContact` is the single connector-grade entrypoint; enrichment never overwrites filled fields.
+- Connector framework: `src/lib/crm-connectors/` — pluggable per-client data-source ingestion (shopmonkey, ringcentral, webhook). New source = one file implementing the connector contract; registered in `index.js`. Multi-tenant: all config lives in the client's WehowareIntegration row (`config.connector`, `config.crmCursor`, `config.crmSync`); env-var fallbacks (`SHOPMONKEY_API_KEY`/`RINGCENTRAL_*` + `*_WEHOWARE_CLIENT_ID`) bootstrap single-tenant sources until connected in the UI.
+- Sync engine: `src/lib/crm-sync.js` — `runCrmSyncAll` cron (`crm-sync` job) iterates active integrations; manual sync via POST `/api/v1/crm/data-sources/[id]/sync`. Every run logs a WehowareCrmSyncRun. Activity dedupe by (contact, type, completedAt).
+- Universal webhook: `POST /api/webhooks/crm/[integrationId]?key=<webhookSecret>` — any external tool (Zapier/Make/n8n) can push contacts; field mapping is forgiving (case-insensitive email/mail, phone/mobile, name/first+last, extras → customFields).
+- Workflows: `src/lib/crm-workflows.js` — trigger→condition→action automation. Triggers fired from all bridge points (contact_created, contact_updated, call_received, form_submitted, appointment_booked, social_message, deal_stage_changed). Actions: add/remove_tag, set_status/type, adjust_score, assign_owner, create_activity, create_deal, add_to_list, send_notification. Every firing writes a WehowareCrmWorkflowRun.
+- Smart lists: `src/lib/crm-smartlists.js` — `isSmart` lists with `filters.rules` evaluated live (SQL pushdown where possible, memory for tags). Shared rule engine in `src/lib/crm-rules.js` also backs workflow conditions.
+- Lead scoring: `src/lib/crm-scoring.js` — deterministic base (source/status/completeness/engagement) + scoreAdjustment; per-client weight overrides in wehoware_settings key `crm_scoring_weights`. Recomputed on every ingestion event.
+- Campaigns: `src/lib/crm-campaigns.js` — email campaigns to static/smart lists; recipients materialized once ([campaignId, contactId] unique), batched sending via `crm-campaign-dispatch` cron or send-now endpoint. Template `crm.campaign` in email/templates.js. Tokens: {{firstName}}, {{lastName}}, {{name}}, {{email}}, {{company}}.
+- Cron jobs (HMAC registry): `crm-sync` (hourly ingestion), `crm-campaign-dispatch` (batch sends)
+- UI pages: `/admin/crm/data-sources` (connect/test/sync), `/admin/crm/workflows` (builder + runs), `/admin/crm/campaigns` (create/send/report), `/admin/crm/lists` (smart list builder + live view)
 - Integration points: Appointments POST calls `bridgeAppointmentToCrm`, social inbox sync calls `bridgeSocialConversationToCrm` after new conversation upsert
 - Cron: `social_inbox_sync` job registered in `/api/v1/cron/route.js`, syncs all active clients' social inboxes
 - Migration: `scripts/migrate-inquiries-to-crm.mjs` — one-time script to migrate legacy WehowareInquiry records to CRM contacts + activities

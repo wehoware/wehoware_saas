@@ -46,6 +46,9 @@ import {
   Archive,
   Bell,
   PhoneCall,
+  Database,
+  Zap,
+  Mail,
 } from "lucide-react";
 
 // Sidebar configuration. Each entry is either a flat link or a group with children.
@@ -142,6 +145,27 @@ const sidebarSections = [
         title: "Lists",
         href: "/admin/crm/lists",
         icon: <FolderTree className="h-4 w-4" />,
+        roles: ["admin", "employee", "client"],
+      },
+      {
+        type: "link",
+        title: "Data Sources",
+        href: "/admin/crm/data-sources",
+        icon: <Database className="h-4 w-4" />,
+        roles: ["admin", "employee", "client"],
+      },
+      {
+        type: "link",
+        title: "Workflows",
+        href: "/admin/crm/workflows",
+        icon: <Zap className="h-4 w-4" />,
+        roles: ["admin", "employee", "client"],
+      },
+      {
+        type: "link",
+        title: "Campaigns",
+        href: "/admin/crm/campaigns",
+        icon: <Mail className="h-4 w-4" />,
         roles: ["admin", "employee", "client"],
       },
     ],

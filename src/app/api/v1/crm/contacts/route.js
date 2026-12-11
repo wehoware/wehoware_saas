@@ -5,6 +5,9 @@
  */
 import { NextResponse } from "next/server";
 import { withAuth } from "../../../utils/auth-middleware";
+import { normalizePhone } from "@/lib/crm-bridge";
+import { fireCrmTrigger } from "@/lib/crm-workflows.js";
+import { recomputeContactScore } from "@/lib/crm-scoring.js";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -62,6 +65,7 @@ function serialize(row) {
     notes: row.notes ?? null,
     tags: row.tags ?? null,
     custom_fields: row.customFields ?? null,
+    score: row.score ?? 0,
     assigned_to: row.assignedTo ?? null,
     active: row.active,
     created_at: row.createdAt,
@@ -220,10 +224,14 @@ export const POST = withAuth(
         return NextResponse.json({ error: `Invalid source. Must be one of: ${[...VALID_SOURCES].join(", ")}` }, { status: 400 });
       }
 
-      // Dedup by [clientId, email]
-      if (email) {
+      // Dedup by email OR normalized phone — phone-only contacts must not duplicate.
+      const phoneNormalized = normalizePhone(phone);
+      const dedupeClauses = [];
+      if (email) dedupeClauses.push({ email });
+      if (phoneNormalized) dedupeClauses.push({ phoneNormalized });
+      if (dedupeClauses.length > 0) {
         const existing = await prisma.wehowareCrmContact.findFirst({
-          where: { clientId, email },
+          where: { clientId, OR: dedupeClauses },
         });
         if (existing) {
           const updated = await prisma.wehowareCrmContact.update({
@@ -232,6 +240,7 @@ export const POST = withAuth(
               firstName: first_name ?? existing.firstName,
               lastName: last_name ?? existing.lastName,
               phone: phone ?? existing.phone,
+              phoneNormalized: existing.phoneNormalized || phoneNormalized,
               company: company ?? existing.company,
               jobTitle: job_title ?? existing.jobTitle,
               website: website ?? existing.website,
@@ -257,6 +266,7 @@ export const POST = withAuth(
           lastName: last_name ?? null,
           email: email ?? null,
           phone: phone ?? null,
+          phoneNormalized,
           company: company ?? null,
           jobTitle: job_title ?? null,
           website: website ?? null,
@@ -270,6 +280,13 @@ export const POST = withAuth(
         },
         include: { _count: { select: { deals: true, activities: true } } },
       });
+
+      try {
+        await recomputeContactScore(clientId, created.id);
+        await fireCrmTrigger(clientId, "contact_created", { contact: created, source });
+      } catch (triggerErr) {
+        console.error("[POST /api/v1/crm/contacts] trigger error:", triggerErr?.message || triggerErr);
+      }
 
       return NextResponse.json({ data: serialize(created) }, { status: 201 });
     } catch (err) {

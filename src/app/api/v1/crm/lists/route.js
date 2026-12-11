@@ -5,6 +5,7 @@
  */
 import { NextResponse } from "next/server";
 import { withAuth } from "../../../utils/auth-middleware";
+import { validateSmartRules } from "@/lib/crm-smartlists.js";
 
 function resolveClientId(user) {
   if (user.role === "client") return user.clientId ?? null;
@@ -19,6 +20,8 @@ function serializeList(l) {
     name: l.name,
     description: l.description ?? null,
     color: l.color ?? null,
+    is_smart: Boolean(l.isSmart),
+    filters: l.filters ?? null,
     active: l.active,
     created_at: l.createdAt,
     updated_at: l.updatedAt,
@@ -68,9 +71,19 @@ export const POST = withAuth(
         return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
       }
 
-      const { name, description, color } = body ?? {};
+      const { name, description, color, is_smart, filters } = body ?? {};
       if (!name) {
         return NextResponse.json({ error: "name is required" }, { status: 400 });
+      }
+
+      if (is_smart) {
+        const problems = validateSmartRules(filters?.rules);
+        if (!Array.isArray(filters?.rules) || filters.rules.length === 0) {
+          return NextResponse.json({ error: "smart lists need at least one rule" }, { status: 400 });
+        }
+        if (problems.length > 0) {
+          return NextResponse.json({ error: problems.join("; ") }, { status: 400 });
+        }
       }
 
       const list = await prisma.wehowareCrmContactList.create({
@@ -79,6 +92,8 @@ export const POST = withAuth(
           name,
           description: description ?? null,
           color: color ?? null,
+          isSmart: Boolean(is_smart),
+          filters: is_smart ? { rules: filters.rules, matchMode: filters.matchMode === "any" ? "any" : "all" } : (filters ?? null),
           createdBy: user.id,
           updatedBy: user.id,
         },

@@ -32,7 +32,7 @@ function headers(apiKey) {
   return { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
 }
 
-async function smGet(apiKey, path) {
+export async function smGet(apiKey, path) {
   const res = await fetch(`${SM_API_BASE}${path}`, { headers: headers(apiKey) });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
@@ -54,7 +54,7 @@ async function smPost(apiKey, path, body) {
   return data?.data ?? data;
 }
 
-function last10(phone) {
+export function last10(phone) {
   if (!phone) return null;
   const digits = String(phone).replace(/\D/g, "");
   if (digits.length < 7) return null;
@@ -65,7 +65,7 @@ function last10(phone) {
 // Customer index — the only reliable phone/email matcher (see header notes).
 // ---------------------------------------------------------------------------
 
-async function fetchAllCustomers(apiKey) {
+export async function fetchAllCustomers(apiKey) {
   const all = [];
   for (let skip = 0; skip <= 5000; skip += 100) {
     const page = await smGet(apiKey, `/customer?limit=100&skip=${skip}`);

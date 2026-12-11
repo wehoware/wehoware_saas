@@ -255,6 +255,7 @@ export default function ContactsPage() {
                         Status <ArrowUpDown className="h-3 w-3" />
                       </span>
                     </th>
+                    <th className="pb-2 pr-4 font-medium">Score</th>
                     <th className="pb-2 pr-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
@@ -301,6 +302,15 @@ export default function ContactsPage() {
                       <td className="py-3 pr-4">
                         <span className={`inline-block px-2 py-1 rounded-full text-xs font-medium ${STATUS_COLORS[contact.status] || "bg-gray-100 text-gray-800"}`}>
                           {contact.status}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span className={`inline-block px-2 py-1 rounded-full text-xs font-semibold ${
+                          (contact.score ?? 0) >= 50 ? "bg-green-100 text-green-800"
+                            : (contact.score ?? 0) >= 25 ? "bg-yellow-100 text-yellow-800"
+                            : "bg-gray-100 text-gray-600"
+                        }`}>
+                          {contact.score ?? 0}
                         </span>
                       </td>
                       <td className="py-3 pr-4 text-right">

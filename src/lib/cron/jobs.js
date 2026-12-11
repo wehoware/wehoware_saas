@@ -20,6 +20,8 @@ import { runSeoCleanupDispatcher } from "@/lib/seo-analyser/cleanup";
 import { runSeoAgentDispatcher } from "@/lib/seo-agent/dispatcher";
 import { runSeoAutoApplyDispatcher } from "@/lib/seo-agent/apply-suggestions";
 import { runRingCentralCallSync } from "@/lib/ringcentral";
+import { runCrmSyncAll } from "@/lib/crm-sync.js";
+import { runCrmCampaignDispatch } from "@/lib/crm-campaigns.js";
 
 function startOfDayUTC(date = new Date()) {
   const d = new Date(date);
@@ -301,6 +303,8 @@ export const JOBS = {
   "seo-agent-dispatch": runSeoAgentDispatcher,
   "seo-auto-apply": runSeoAutoApplyDispatcher,
   "ringcentral-call-sync": runRingCentralCallSync,
+  "crm-sync": runCrmSyncAll,
+  "crm-campaign-dispatch": runCrmCampaignDispatch,
 };
 
 export function listJobs() {

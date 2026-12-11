@@ -21,6 +21,8 @@ function serializeList(l) {
     name: l.name,
     description: l.description ?? null,
     color: l.color ?? null,
+    is_smart: Boolean(l.isSmart),
+    filters: l.filters ?? null,
     active: l.active,
     created_at: l.createdAt,
     updated_at: l.updatedAt,
@@ -100,6 +102,16 @@ export const PUT = withAuth(
       if (body.description !== undefined) data.description = body.description;
       if (body.color !== undefined) data.color = body.color;
       if (body.active !== undefined) data.active = body.active;
+      if (body.is_smart !== undefined) data.isSmart = Boolean(body.is_smart);
+      if (body.filters !== undefined) {
+        if (body.is_smart) {
+          const problems = validateSmartRules(body.filters?.rules);
+          if (problems.length > 0) {
+            return NextResponse.json({ error: problems.join("; ") }, { status: 400 });
+          }
+        }
+        data.filters = body.filters;
+      }
 
       if (Object.keys(data).length === 1) {
         return NextResponse.json({ error: "No valid fields to update" }, { status: 400 });

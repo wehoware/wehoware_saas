@@ -21,10 +21,11 @@
  */
 import { prisma } from "@/lib/prisma";
 import { groupInteractions } from "@/lib/leads/group";
+import { lineForCall } from "@/lib/call-tracking/lines";
 
 const NOISE = new Set(["spam", "wrong_number", "vendor"]);
 const WINDOW_DAYS = 7;
-const MIN_AGE_HOURS = 20; // same-day estimates get the day to convert first
+const MIN_AGE_HOURS = 4; // enough time to convert naturally — end-of-day review still same-day actionable
 
 const eff = (c) => c.aiDetails?.verdictOverride || c.aiVerdict || null;
 
@@ -34,14 +35,36 @@ async function tableMissing(err) {
   return String(err?.message || "").includes("wehoware_followups") || String(err?.code || "") === "P2021";
 }
 
-export async function computeFollowups(clientId) {
-  const since = new Date(Date.now() - WINDOW_DAYS * 864e5);
+export async function computeFollowups(clientId, opts = {}) {
+  const since = opts.from ? new Date(opts.from) : new Date(Date.now() - WINDOW_DAYS * 864e5);
+  const until = opts.to ? new Date(opts.to) : null;
+  const timeWhere = { gte: since };
+  if (until) timeWhere.lte = until;
   const calls = await prisma.wehowareCallEvent.findMany({
-    where: { clientId, startTime: { gte: since } },
+    where: { clientId, startTime: timeWhere },
     orderBy: { startTime: "asc" },
+    include: { matchedClick: { select: { utmCampaign: true, utmTerm: true, utmSource: true, utmMedium: true, gclid: true } } },
   });
   const merged = calls.map((c) => ({ kind: "call", time: c.startTime, ...c }));
-  const groups = groupInteractions(merged);
+  let groups = groupInteractions(merged);
+
+  // Filter parity with the leads feed — the worklist describes exactly the
+  // scope the owner is viewing. Person-level semantics throughout.
+  for (const g of groups) {
+    for (const r of g.interactions || []) {
+      if (r.kind === "call" && !r.line) r.line = lineForCall(r)?.key || "other";
+    }
+  }
+  const { direction, line, source, campaign, keyword, type } = opts;
+  if (type === "form") groups = []; // follow-ups are phone-work — forms have none
+  if (direction === "Outbound") groups = groups.filter((g) => g.pureOutbound);
+  else if (direction === "Inbound") groups = groups.filter((g) => !g.pureOutbound);
+  if (line && line !== "all") {
+    groups = groups.filter((g) => (g.interactions || []).some((r) => r.kind === "call" && (r.line || "other") === line));
+  }
+  if (source && source !== "all") groups = groups.filter((g) => (g.displaySource || "") === source);
+  if (campaign) groups = groups.filter((g) => (g.utmCampaign || "").toLowerCase().includes(String(campaign).toLowerCase()));
+  if (keyword) groups = groups.filter((g) => (g.utmTerm || "").toLowerCase().includes(String(keyword).toLowerCase()));
 
   let rows = [];
   let dormant = false;

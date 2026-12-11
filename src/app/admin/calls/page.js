@@ -272,14 +272,14 @@ function JourneyStages({ lead, onToggleQualified, onResetQualified }) {
 // from call signals (missed calls, unbooked estimates, broken callbacks);
 // humans only dispose. Dispositions persist server-side; no_answer snoozes
 // to tomorrow because persistence is what follow-up means.
-function FollowupsPanel({ onClose }) {
+function FollowupsPanel({ onClose, query = "" }) {
   const [items, setItems] = useState(null);
   const [dormant, setDormant] = useState(false);
   const [busyKey, setBusyKey] = useState(null);
 
   const load = async () => {
     try {
-      const res = await fetch("/api/v1/leads/followups");
+      const res = await fetch(`/api/v1/leads/followups${query ? `?${query}` : ""}`);
       const out = await res.json().catch(() => ({}));
       if (res.ok && out?.ok) {
         setItems(out.items || []);
@@ -289,7 +289,7 @@ function FollowupsPanel({ onClose }) {
       }
     } catch { setItems([]); }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, [query]);
 
   const dispose = async (item, outcome) => {
     setBusyKey(item.favKey + outcome);
@@ -1054,12 +1054,33 @@ export default function LeadsPage() {
   const [reportBusy, setReportBusy] = useState(false);
   const [fuOpen, setFuOpen] = useState(false);
   const [fuCount, setFuCount] = useState(0);
+  // The worklist follows the APPLIED filter snapshot — same scope math as
+  // the feed itself, so what you view is what you work.
+  const fuQuery = useMemo(() => {
+    const { days, customFrom, customTo, direction, line, source, campaign, keyword, type } = applied;
+    let from, to;
+    if (customFrom && customTo) {
+      ({ start: from, end: to } = dateInputRangeInTz(customFrom, customTo, BUSINESS_TZ));
+    } else {
+      to = new Date();
+      if (days === 0) from = startOfDayInTz(new Date(), BUSINESS_TZ);
+      else from = startOfDayMinusDaysInTz(new Date(), days - 1, BUSINESS_TZ);
+    }
+    const params = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
+    if (direction !== "all") params.set("direction", direction);
+    if (line !== "all") params.set("line", line);
+    if (source !== "all") params.set("source", source);
+    if (campaign !== "all") params.set("campaign", campaign);
+    if (keyword !== "all") params.set("keyword", keyword);
+    if (type !== "all") params.set("type", type);
+    return params.toString();
+  }, [applied]);
   useEffect(() => {
     if (!activeClient) return;
-    fetch("/api/v1/leads/followups").then((r) => r.json()).then((o) => {
+    fetch(`/api/v1/leads/followups?${fuQuery}`).then((r) => r.json()).then((o) => {
       if (o?.ok) setFuCount(o.dueNow ?? (o.items || []).length);
     }).catch(() => {});
-  }, [activeClient, fuOpen]);
+  }, [activeClient, fuOpen, fuQuery]);
   const generateReport = async () => {
     const { days, customFrom, customTo, type, direction, line, status, source, campaign, keyword, favOnly } = applied;
     const customRange = Boolean(customFrom && customTo);
@@ -1428,7 +1449,7 @@ export default function LeadsPage() {
       </div>
 
       {/* Summary cards */}
-      {fuOpen ? <FollowupsPanel onClose={() => setFuOpen(false)} /> : null}
+      {fuOpen ? <FollowupsPanel onClose={() => setFuOpen(false)} query={fuQuery} /> : null}
 
       {report?.report ? (
         <div className="mb-6 rounded-xl border border-purple-200 bg-gradient-to-b from-purple-50/60 to-white p-5 shadow-sm">

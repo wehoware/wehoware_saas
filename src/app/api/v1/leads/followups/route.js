@@ -19,7 +19,13 @@ export const GET = withAuth(async (request) => {
   try {
     const clientId = request.user.activeClientId || request.user.clientId;
     if (!clientId) return NextResponse.json({ error: "No active client" }, { status: 400 });
-    return NextResponse.json({ ok: true, ...(await computeFollowups(clientId)) });
+    const url = new URL(request.url);
+    const opts = {};
+    for (const k of ["from", "to", "direction", "line", "source", "campaign", "keyword", "type"]) {
+      const v = url.searchParams.get(k);
+      if (v && v !== "all") opts[k] = v;
+    }
+    return NextResponse.json({ ok: true, ...(await computeFollowups(clientId, opts)) });
   } catch (err) {
     return NextResponse.json({ error: `followups failed: ${String(err?.message || err).slice(0, 200)}` }, { status: 500 });
   }

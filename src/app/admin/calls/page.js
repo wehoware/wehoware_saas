@@ -351,9 +351,9 @@ function CallAnalysisPanel({ r: row }) {
                 Call handling {score}/10
               </span>
             ) : null}
-            {r.aiVerdict && r.aiVerdict !== "other" ? (
-              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${r.aiVerdict === "booked" ? "bg-green-100 text-green-800" : r.aiVerdict === "estimate_requested" ? "bg-blue-100 text-blue-800" : r.aiVerdict === "spam" ? "bg-red-100 text-red-700" : "bg-muted text-muted-foreground"}`}>
-                {r.aiVerdict.replace(/_/g, " ")}
+            {(r.aiDetails?.verdictOverride || r.aiVerdict) && (r.aiDetails?.verdictOverride || r.aiVerdict) !== "other" ? (
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${(r.aiDetails?.verdictOverride || r.aiVerdict) === "booked" ? "bg-green-100 text-green-800" : (r.aiDetails?.verdictOverride || r.aiVerdict) === "estimate_requested" ? "bg-blue-100 text-blue-800" : (r.aiDetails?.verdictOverride || r.aiVerdict) === "spam" ? "bg-red-100 text-red-700" : (r.aiDetails?.verdictOverride || r.aiVerdict) === "wrong_number" ? "bg-zinc-200 text-zinc-600" : "bg-muted text-muted-foreground"}`}>
+                {(r.aiDetails?.verdictOverride || r.aiVerdict).replace(/_/g, " ")}{(r.aiDetails?.verdictOverride) ? " ✎" : ""}
               </span>
             ) : null}
             {(r.aiVerdict === "booked" || r.aiVerdict === "estimate_requested") && !r.converted ? (
@@ -364,9 +364,33 @@ function CallAnalysisPanel({ r: row }) {
             ) : null}
             <button
               type="button"
+              onClick={async (e) => {
+                e.stopPropagation();
+                const isWN = (r.aiDetails?.verdictOverride || r.aiVerdict) === "wrong_number";
+                try {
+                  const res = await fetch("/api/v1/leads/verdict", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(isWN ? { id: r.id, auto: true } : { id: r.id, verdict: "wrong_number" }),
+                  });
+                  if (!res.ok) throw new Error();
+                  const details = { ...(r.aiDetails || {}) };
+                  if (isWN) { delete details.verdictOverride; delete details.verdictManual; }
+                  else { details.verdictOverride = "wrong_number"; details.verdictManual = true; }
+                  setFresh({ record: { aiDetails: details } });
+                  toast.success(isWN ? "Wrong-number mark cleared" : "Marked as wrong number");
+                } catch { toast.error("Update failed"); }
+              }}
+              className={`ml-auto text-[10px] underline hover:text-foreground ${(r.aiDetails?.verdictOverride || r.aiVerdict) === "wrong_number" ? "text-zinc-600 font-medium" : "text-muted-foreground"}`}
+              title={(r.aiDetails?.verdictOverride || r.aiVerdict) === "wrong_number" ? "Clear the wrong-number mark" : "Mark this call as a wrong number — excluded from conversion analysis"}
+            >
+              {(r.aiDetails?.verdictOverride || r.aiVerdict) === "wrong_number" ? "✓ wrong number — undo" : "mark wrong #"}
+            </button>
+            <button
+              type="button"
               onClick={reanalyze}
               disabled={busy || queued}
-              className="ml-auto text-[10px] underline text-muted-foreground hover:text-foreground disabled:no-underline disabled:opacity-60"
+              className="text-[10px] underline text-muted-foreground hover:text-foreground disabled:no-underline disabled:opacity-60"
               title="Queue a fresh AI analysis (runs within ~15 min)"
             >
               {queued ? "re-analysis queued…" : busy ? "queueing…" : "re-analyze"}
@@ -581,6 +605,7 @@ function GroupTimeline({ lead, onToggleQualified, onResetQualified, notes, onAdd
                     : r.channel === "marketing-line" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-orange-100 text-orange-800">marketing line</span>
                     : r.channel === "web-click" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-100 text-teal-800">web</span> : null}
                   {r.aiVerdict === "status_check" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600">existing customer</span> : null}
+                  {(r.effectiveVerdict || r.aiVerdict) === "wrong_number" ? <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-200 text-zinc-600">wrong number</span> : null}
                   {r.aiDetails?.score != null ? <span className={`ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${r.aiDetails.score >= 8 ? "bg-green-100 text-green-800" : r.aiDetails.score >= 5 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800"}`}>{r.aiDetails.score}/10</span> : null}
                 </span>
               )}
@@ -711,13 +736,14 @@ export default function LeadsPage() {
   const [flag, setFlag] = useState("all");
   const [campaign, setCampaign] = useState("all");
   const [keyword, setKeyword] = useState("all");
+  const [verdict, setVerdict] = useState("all");
   const [favOnly, setFavOnly] = useState(false);
   const [favorites, setFavorites] = useState(() => new Set());
   const [source, setSource] = useState("all");
   // Staged filtering: inputs write draft state only; nothing refetches until
   // Apply. `applied` is the snapshot every data consumer reads — kills the
   // overlapping out-of-order fetch races that made numbers look inconsistent.
-  const FILTER_DEFAULTS = { days: 0, customFrom: "", customTo: "", type: "all", direction: "Inbound", line: "all", status: "all", flag: "all", source: "all", campaign: "all", keyword: "all", favOnly: false };
+  const FILTER_DEFAULTS = { days: 0, customFrom: "", customTo: "", type: "all", direction: "Inbound", line: "all", status: "all", flag: "all", source: "all", campaign: "all", keyword: "all", verdict: "all", favOnly: false };
   const [applied, setApplied] = useState(FILTER_DEFAULTS);
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
@@ -738,7 +764,7 @@ export default function LeadsPage() {
 
   const fetchLeads = useCallback(async () => {
     if (!activeClient) return;
-    const { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, favOnly } = applied;
+    const { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, verdict, favOnly } = applied;
     const customRange = Boolean(customFrom && customTo);
     setLoading(true);
     try {
@@ -770,6 +796,7 @@ export default function LeadsPage() {
       if (source !== "all") params.set("source", source);
       if (campaign !== "all") params.set("campaign", campaign);
       if (keyword !== "all") params.set("keyword", keyword);
+      if (verdict !== "all") params.set("verdict", verdict);
       if (favOnly) params.set("favorite", "true");
       if (q) params.set("q", q);
       const res = await fetch(`/api/v1/leads?${params}`);
@@ -982,7 +1009,7 @@ export default function LeadsPage() {
     } catch { /* optimistic state stays — next refetch corrects */ }
   };
 
-  const draftSnapshot = { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, favOnly };
+  const draftSnapshot = { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, verdict, favOnly };
   const filtersDirty = JSON.stringify(draftSnapshot) !== JSON.stringify(applied);
   const applyFilters = () => { setApplied({ ...draftSnapshot }); setPage(1); };
   const hasFilters = applied.type !== "all" || applied.direction !== "Inbound" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
@@ -1167,6 +1194,22 @@ export default function LeadsPage() {
               <SelectItem value="all">All stages</SelectItem>
               <SelectItem value="qualified">Qualified</SelectItem>
               <SelectItem value="converted">Converted</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={verdict} onValueChange={onFilter(setVerdict)} disabled={type === "form"}>
+            <SelectTrigger className="h-8 w-[150px] text-xs bg-background">
+              <SelectValue placeholder="AI verdict" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All verdicts</SelectItem>
+              <SelectItem value="booked">Booked</SelectItem>
+              <SelectItem value="estimate_requested">Estimate requested</SelectItem>
+              <SelectItem value="price_shopping">Price shopping</SelectItem>
+              <SelectItem value="status_check">Existing customer</SelectItem>
+              <SelectItem value="wrong_number">Wrong number</SelectItem>
+              <SelectItem value="spam">Spam</SelectItem>
+              <SelectItem value="vendor">Vendor</SelectItem>
+              <SelectItem value="other">Other</SelectItem>
             </SelectContent>
           </Select>
           <Select value={campaign} onValueChange={onFilter(setCampaign)}>

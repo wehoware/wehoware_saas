@@ -93,10 +93,11 @@ export const POST = withAuth(async (request) => {
         if (r.kind !== "call" && r.kind !== "form") continue;
         rows.push({
           dir: r.direction === "Outbound" ? "out" : r.kind === "form" ? "form" : "in",
+          noise: ["spam", "wrong_number", "vendor"].includes(r.aiDetails?.verdictOverride || r.aiVerdict) || undefined,
           line: r.line || null,
           dur: r.durationSec || null,
           missed: r.missedCall || undefined,
-          verdict: r.aiVerdict || null,
+          verdict: r.aiDetails?.verdictOverride || r.aiVerdict || null,
           score: r.aiDetails?.score ?? null,
           summary: r.aiSummary || null,
           employeeNote: r.aiDetails?.employeeNote || null,
@@ -114,11 +115,14 @@ export const POST = withAuth(async (request) => {
     rows.sort((a, b) => (b.converted ? 1 : 0) - (a.converted ? 1 : 0) || (b.score ?? -1) - (a.score ?? -1));
     const sample = rows.slice(0, MAX_ROWS);
 
+    const realRows = rows.filter((r) => !r.noise);
     const stats = {
       totalLeads: groups.length,
       totalInteractions: rows.length,
+      noiseInteractions: rows.length - realRows.length,
+      realInteractions: realRows.length,
       analyzedInteractions: rows.filter((r) => r.verdict).length,
-      converted: rows.filter((r) => r.converted).length,
+      converted: realRows.filter((r) => r.converted).length,
       missed: rows.filter((r) => r.missed).length,
       avgScore: (() => { const s = rows.filter((r) => typeof r.score === "number"); return s.length ? Math.round((s.reduce((a, r) => a + r.score, 0) / s.length) * 10) / 10 : null; })(),
       keywordsSeen: [...new Set(rows.map((r) => r.keyword).filter(Boolean))].slice(0, 25),
@@ -142,7 +146,7 @@ Write a detailed operations report as a JSON object with EXACTLY these keys (no 
   "marketing_team_actions": ["specific keyword/campaign guidance — which keywords produced real customers vs wrong numbers/spam, negative-keyword candidates, budget shift suggestions", "..."],
   "notable_calls": ["2-4 one-line examples of specific interactions that teach something, citing the summary"]
 }
-Rules: cite specifics from the data, never invent. If a section lacks evidence, say what data is missing instead. Arrays of 2-4 SHORT strings each (max 25 words per string) — brevity matters more than coverage. Be direct — this is a working operations document, not a summary.`;
+Rules: rows flagged noise:true (spam/wrong_number/vendor) are NOT leads — never count them as failed conversions or staff failures; report noise volume separately as a marketing/line-quality signal. Conversion rates apply to non-noise rows only. Cite specifics from the data, never invent. If a section lacks evidence, say what data is missing instead. Arrays of 2-4 SHORT strings each (max 25 words per string) — brevity matters more than coverage. Be direct — this is a working operations document, not a summary.`;
 
     const base = process.env.PRIVATE_AI_BASE_URL.replace(/\/$/, "");
     // The vLLM host sits behind a cloudflared tunnel shared with other GPU

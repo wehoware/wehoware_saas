@@ -159,8 +159,8 @@ export function groupInteractions(items) {
         return scored[scored.length - 1].aiDetails.score;
       })(),
       latestAiVerdict: (() => {
-        const v = calls.filter((c) => c.aiVerdict);
-        return v.length ? v[v.length - 1].aiVerdict : null;
+        const v = calls.filter((c) => c.aiVerdict || c.aiDetails?.verdictOverride);
+        return v.length ? (v[v.length - 1].aiDetails?.verdictOverride || v[v.length - 1].aiVerdict) : null;
       })(),
       repeatClicks: clicks >= 2,
       missedOpen,

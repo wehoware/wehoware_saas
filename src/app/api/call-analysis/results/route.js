@@ -10,7 +10,7 @@
  *   callEventId: string (required),
  *   transcript: string,
  *   summary: string,
- *   verdict: one of booked|estimate_requested|price_shopping|status_check|spam|vendor|other,
+ *   verdict: one of booked|estimate_requested|price_shopping|status_check|spam|wrong_number|vendor|other,
  *   confidence: number,
  *   outcomeDetail: string,
  *   offeredBooking: boolean,
@@ -21,7 +21,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
-const VALID_VERDICTS = new Set(["booked", "estimate_requested", "price_shopping", "status_check", "spam", "vendor", "other"]);
+const VALID_VERDICTS = new Set(["booked", "estimate_requested", "price_shopping", "status_check", "spam", "wrong_number", "vendor", "other"]);
 
 function authorized(request) {
   const secret = process.env.CRON_SECRET;

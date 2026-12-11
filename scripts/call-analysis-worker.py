@@ -78,7 +78,7 @@ The reader is a busy shop owner, not a mechanic or a data analyst. Use plain sim
 
 Respond with ONLY a JSON object (no markdown, no commentary) with these keys:
 - "summary": ONE sentence — what the caller wanted and how the call ended (max 200 chars).
-- "verdict": exactly one of: "booked" (customer committed to an appointment/visit or agreed to service), "estimate_requested" (customer asked for/was given a quote but no commitment), "price_shopping" (comparing prices, no real intent), "status_check" (existing customer checking on their vehicle), "spam" (telemarketing/scam/wrong number), "vendor" (business/supplier/insurance call, not a customer), "other".
+- "verdict": exactly one of: "booked" (customer committed to an appointment/visit or agreed to service), "estimate_requested" (customer asked for/was given a quote but no commitment), "price_shopping" (comparing prices, no real intent), "status_check" (existing customer checking on their vehicle), "spam" (telemarketing/scam/robocall), "wrong_number" (innocent misdial — person wanted a different business/person, no service intent), "vendor" (business/supplier/insurance call, not a customer), "other".
 - "confidence": 0-100 how sure you are of the verdict.
 - "score": integer 1-10 rating how well the EMPLOYEE handled the call — NOT the outcome. 10 = friendly, helpful, offered a booking, captured name/phone/vehicle details. 5 = answered questions but passive, never tried to win the job. 1 = rude, dismissive, or lost the customer through mishandling. For spam/wrong-number calls score only how professionally the employee ended it.
 - "goods": array of up to 3 short phrases (max 8 words each) — specific things the employee did WELL. Empty array if nothing notable.

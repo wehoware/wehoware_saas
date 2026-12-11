@@ -228,7 +228,7 @@ export const GET = withAuth(async (request) => {
       // their vehicle status, vendors and spam never count, even when a
       // ShopMonkey match exists (repeat customers match by design).
       // Unanalyzed calls (null verdict) still count — they're unknowns, not exclusions.
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, qualified: true, OR: [{ aiVerdict: null }, { aiVerdict: { notIn: ["status_check", "vendor", "spam"] } }] } }) : Promise.resolve(0),
+      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, qualified: true, OR: [{ aiVerdict: null }, { aiVerdict: { notIn: ["status_check", "vendor", "spam", "wrong_number"] } }] } }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, converted: true } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: { ...leadWhere, converted: true } }) : Promise.resolve(0),
       wantCalls
@@ -261,6 +261,9 @@ export const GET = withAuth(async (request) => {
     for (const c of calls) {
       const entry = lineForCall(c);
       c.line = entry?.key || "other";
+      // Human correction wins over the AI label; the original verdict stays
+      // untouched in aiVerdict for audit.
+      c.effectiveVerdict = c.aiDetails?.verdictOverride || c.aiVerdict || null;
       const mc = c.matchedClick;
       // Priority matters: gclid is unambiguous paid traffic; GBP-UTM must be
       // tested BEFORE generic google matching since GBP listings are often
@@ -327,6 +330,15 @@ const merged = [
     const statusParam = url.searchParams.get("status");
     if (statusParam === "missed") groups = groups.filter((g) => g.counts.missed > 0);
     else if (statusParam === "answered") groups = groups.filter((g) => g.counts.inbound > g.counts.missed);
+
+    // Verdict filter — AI classification with manual override layered on.
+    // Person-level: anyone with at least one matching call interaction.
+    const verdictParam = url.searchParams.get("verdict");
+    if (verdictParam) {
+      groups = groups.filter((g) =>
+        (g.interactions || []).some((r) => r.kind === "call" && (r.effectiveVerdict || r.aiVerdict) === verdictParam)
+      );
+    }
 
     // Group-level funnel counts — one person counts once regardless of how
     // many interactions they have. (Row-level SQL counts would inflate the

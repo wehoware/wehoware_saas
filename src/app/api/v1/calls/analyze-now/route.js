@@ -38,6 +38,8 @@ export const POST = withAuth(async (request) => {
 
     if (result.skipped) {
       // Config missing — queue for the external worker instead, honestly.
+      console.warn("[analyze-now] config fallback:", result.reason,
+        "| env presence:", ["WHISPER_BASE_URL","PRIVATE_AI_BASE_URL","PRIVATE_AI_API_KEY","WHISPER_API_KEY","PRIVATE_AI_MODEL"].map((k) => `${k}=${process.env[k] ? "set" : "MISSING"}`).join(" "));
       await prisma.wehowareCallEvent.update({ where: { id: callEventId }, data: { aiAnalyzedAt: null } });
       return NextResponse.json({ queued: true, reason: result.reason }, { status: 202 });
     }

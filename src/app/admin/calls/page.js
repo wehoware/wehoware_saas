@@ -299,7 +299,7 @@ function CallAnalysisPanel({ r }) {
         toast.success("Analysis complete");
       } else if (res.status === 202) {
         setQueued(true);
-        toast.success("Queued — instant analysis needs the private-AI env vars; the worker picks it up next cycle");
+        toast.success(out?.reason ? `Queued — ${out.reason}` : "Queued — the worker picks it up next cycle");
       } else {
         toast.error(out?.error || "Analysis failed");
       }

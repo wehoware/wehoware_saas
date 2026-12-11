@@ -49,7 +49,9 @@ import {
 } from "lucide-react";
 import {
   BarChart,
+  ComposedChart,
   Bar,
+  Line,
   XAxis,
   YAxis,
   Tooltip,
@@ -1161,6 +1163,9 @@ export default function LeadsPage() {
     return { rangeFromIso: from.toISOString(), rangeToIso: to.toISOString() };
   }, [applied]);
 
+  // Per-series visibility for the funnel chart — all on by default.
+  const [seriesVis, setSeriesVis] = useState({ leads: true, qualified: true, converted: true });
+
   // Server-aggregated over every person in range (never the paginated slice)
   // — then zero-filled across the whole window so gaps read honestly instead
   // of compressing away quiet days.
@@ -1542,14 +1547,35 @@ export default function LeadsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
         <Card>
           <CardHeader className="pb-1">
-            <CardTitle className="text-sm font-medium flex items-center gap-3 flex-wrap">
-              Leads per day
-              <span className="flex items-center gap-3 text-[10px] font-normal text-muted-foreground">
-                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#2563eb] inline-block" /> leads</span>
-                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#f59e0b] inline-block" /> qualified</span>
-                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#16a34a] inline-block" /> converted</span>
-              </span>
-            </CardTitle>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <CardTitle className="text-sm font-medium">Leads per day</CardTitle>
+              <div className="flex items-center gap-1.5">
+                {[
+                  { key: "leads", label: "Leads", color: "#2563eb" },
+                  { key: "qualified", label: "Qualified", color: "#f59e0b" },
+                  { key: "converted", label: "Converted", color: "#16a34a" },
+                ].map((s) => {
+                  const on = seriesVis[s.key];
+                  const total = dailySeries.reduce((a, d) => a + (d[s.key] || 0), 0);
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => setSeriesVis((v) => ({ ...v, [s.key]: !v[s.key] }))}
+                      className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-all ${
+                        on ? "border-transparent text-white" : "border-muted-foreground/30 text-muted-foreground bg-transparent opacity-60 hover:opacity-100"
+                      }`}
+                      style={on ? { backgroundColor: s.color } : undefined}
+                      title={on ? `Hide ${s.label}` : `Show ${s.label}`}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: on ? "rgba(255,255,255,0.9)" : s.color }} />
+                      {s.label}
+                      <span className={on ? "opacity-80" : ""}>{total}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </CardHeader>
           <CardContent className="h-56">
             {dailySeries.length === 0 || dailySeries.every((d) => !d.leads) ? (
@@ -1558,7 +1584,7 @@ export default function LeadsPage() {
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dailySeries} barCategoryGap={dailySeries.length > 45 ? "8%" : "25%"} barGap={1}>
+                <ComposedChart data={dailySeries} barCategoryGap={dailySeries.length > 45 ? "8%" : "25%"} barGap={1}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="day" fontSize={10} tickLine={false} minTickGap={dailySeries.length > 20 ? 24 : 4} />
                   <YAxis allowDecimals={false} fontSize={11} tickLine={false} width={24} />
@@ -1566,10 +1592,22 @@ export default function LeadsPage() {
                     cursor={{ fill: "rgba(0,0,0,0.04)" }}
                     contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #e5e7eb" }}
                   />
-                  <Bar dataKey="leads" name="Leads" fill="#2563eb" radius={[2, 2, 0, 0]} />
-                  <Bar dataKey="qualified" name="Qualified" fill="#f59e0b" radius={[2, 2, 0, 0]} />
-                  <Bar dataKey="converted" name="Converted" fill="#16a34a" radius={[2, 2, 0, 0]} />
-                </BarChart>
+                  {seriesVis.leads && <Bar dataKey="leads" name="Leads" fill="#2563eb" fillOpacity={0.85} radius={[2, 2, 0, 0]} />}
+                  {seriesVis.qualified && <Bar dataKey="qualified" name="Qualified" fill="#f59e0b" fillOpacity={0.85} radius={[2, 2, 0, 0]} />}
+                  {seriesVis.converted && <Bar dataKey="converted" name="Converted" fill="#16a34a" fillOpacity={0.85} radius={[2, 2, 0, 0]} />}
+                  {seriesVis.leads && (
+                    <Line type="monotone" dataKey="leads" name="Leads trend" stroke="#1d4ed8" strokeWidth={1.5}
+                      strokeDasharray="4 3" dot={dailySeries.length <= 31 ? { r: 1.5, fill: "#1d4ed8", strokeWidth: 0 } : false} legendType="none" tooltipType="none" />
+                  )}
+                  {seriesVis.qualified && (
+                    <Line type="monotone" dataKey="qualified" name="Qualified trend" stroke="#d97706" strokeWidth={1.5}
+                      strokeDasharray="4 3" dot={dailySeries.length <= 31 ? { r: 1.5, fill: "#d97706", strokeWidth: 0 } : false} legendType="none" tooltipType="none" />
+                  )}
+                  {seriesVis.converted && (
+                    <Line type="monotone" dataKey="converted" name="Converted trend" stroke="#15803d" strokeWidth={1.5}
+                      strokeDasharray="4 3" dot={dailySeries.length <= 31 ? { r: 1.5, fill: "#15803d", strokeWidth: 0 } : false} legendType="none" tooltipType="none" />
+                  )}
+                </ComposedChart>
               </ResponsiveContainer>
             )}
           </CardContent>

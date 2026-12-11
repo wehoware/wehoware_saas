@@ -24,6 +24,66 @@ function stripHtml(html) {
   return String(html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
+/**
+ * Remove em/en dashes — the loudest AI tell. Converted to natural
+ * punctuation: spaced dashes become a comma+space or sentence split,
+ * unspaced become a comma. Cleans up artifacts like ", ," or " ,.".
+ */
+export function sanitizeDashes(text) {
+  if (!text) return text;
+  let out = String(text);
+  // spaced em/en dash → comma (the most common AI parenthetical pattern)
+  out = out.replace(/\s+[\u2014\u2013]\s+/g, ", ");
+  // unspaced em/en dash → comma+space
+  out = out.replace(/[\u2014\u2013]/g, ", ");
+  // fix artifacts: comma before comma/period, doubled commas, comma at sentence start
+  out = out.replace(/,\s*,/g, ",");
+  out = out.replace(/,\s*([.;:!?])/g, "$1");
+  out = out.replace(/([.;:!?])\s*,/g, "$1");
+  out = out.replace(/\(\s*,\s*/g, "(");
+  out = out.replace(/\s+/g, " ");
+  return out;
+}
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Bold keyword occurrences in HTML — text nodes only, never inside tags,
+ * never double-wrapped, never inside existing <strong> or <a> elements.
+ * Longest keywords first so multi-word phrases win over their parts.
+ */
+export function boldKeywordsInHtml(html, keywords) {
+  if (!html || !Array.isArray(keywords) || !keywords.length) return html;
+  const kws = [...new Set(keywords.map((k) => String(k).trim()).filter((k) => k.length > 2))]
+    .sort((a, b) => b.length - a.length);
+  if (!kws.length) return html;
+
+  const segments = String(html).split(/(<[^>]+>)/);
+  let strongDepth = 0;
+  let anchorDepth = 0;
+
+  return segments.map((seg) => {
+    if (seg.startsWith("<")) {
+      const tag = seg.toLowerCase();
+      if (/^<strong[\s>]/.test(tag)) strongDepth++;
+      else if (/^<\/strong\s*>/.test(tag)) strongDepth = Math.max(0, strongDepth - 1);
+      else if (/^<a[\s>]/.test(tag)) anchorDepth++;
+      else if (/^<\/a\s*>/.test(tag)) anchorDepth = Math.max(0, anchorDepth - 1);
+      return seg;
+    }
+    if (strongDepth > 0 || anchorDepth > 0 || !seg.trim()) return seg;
+
+    // Single combined pass — alternation ordered longest-first means the
+    // longest keyword wins at each position and the scanner advances past
+    // the whole match, so overlapping keywords can never nest.
+    const alternation = kws.map(escapeRegex).join("|");
+    const pattern = new RegExp(`(^|[^\\w])(${alternation})(?=[^\\w]|$)`, "gi");
+    return seg.replace(pattern, (match, prefix, word) => `${prefix}<strong>${word}</strong>`);
+  }).join("");
+}
+
 // ----------------------------------------------------------------
 // Topic selection
 // ----------------------------------------------------------------
@@ -212,8 +272,17 @@ function ctaInstruction(settings) {
   return parts.join("\n");
 }
 
-const WRITER_SYSTEM = `You are an expert local-business SEO content writer.
-You write genuinely useful, specific, people-first blog posts — not generic filler.
+const WRITER_SYSTEM = `You are an expert local-business SEO content writer who writes like a real human — a knowledgeable local business owner sharing practical advice with neighbours.
+
+HUMAN WRITING RULES — mandatory, the content must pass AI-detection as human:
+- NEVER use em-dashes (—) or en-dashes (–) anywhere. Use commas, periods, or rewrite the sentence. This is the single most important rule.
+- Never use AI clichés: delve, tapestry, landscape, navigate the complexities, in today's fast-paced world, look no further, unlock, elevate, seamless, cutting-edge, game-changer, it's important to note, when it comes to, in the world of, plays a crucial role, whether you're a, ultimately, furthermore, moreover, in conclusion
+- Vary sentence length naturally. Mix short punchy sentences with longer ones. Never start consecutive sentences the same way.
+- Use contractions like people actually speak: it's, you'll, don't, can't, we're
+- Write in second person, direct and practical. Occasionally address the reader's real situation ("if your car sits outside overnight", "when the shop is closing for a week")
+- Include small imperfections of human writing: occasional rhetorical questions, concrete examples from everyday local life, opinions
+- Never use formulaic three-part lists in prose ("fast, reliable, and affordable"). Be specific instead of triadic.
+- Do not hedge constantly. Say things directly.
 You must respond with valid JSON only — no markdown fences, no commentary.`;
 
 export async function writePost(clientId, settings, topicInfo) {
@@ -292,12 +361,18 @@ Respond with valid JSON only:
     }
   }
 
+  const allKeywords = [
+    ...(Array.isArray(topicInfo.primaryKeywords) ? topicInfo.primaryKeywords : [topicInfo.primaryKeyword].filter(Boolean)),
+    ...(topicInfo.secondaryKeywords || []),
+  ];
+  const contentHtml = boldKeywordsInHtml(sanitizeDashes(String(parsed.contentHtml)), allKeywords);
+
   return {
-    title: String(parsed.title).slice(0, 300),
-    excerpt: String(parsed.excerpt || "").slice(0, 500),
-    contentHtml: String(parsed.contentHtml),
-    metaTitle: String(parsed.metaTitle || parsed.title).slice(0, 255),
-    metaDescription: String(parsed.metaDescription || parsed.excerpt || "").slice(0, 500),
+    title: sanitizeDashes(String(parsed.title)).slice(0, 300),
+    excerpt: sanitizeDashes(String(parsed.excerpt || "")).slice(0, 500),
+    contentHtml,
+    metaTitle: sanitizeDashes(String(parsed.metaTitle || parsed.title)).slice(0, 255),
+    metaDescription: sanitizeDashes(String(parsed.metaDescription || parsed.excerpt || "")).slice(0, 500),
     tags: Array.isArray(parsed.tags) ? parsed.tags.slice(0, 8).map((t) => String(t).slice(0, 50)) : [],
     faqs,
     tokensUsed: result.tokensUsed || 0,
@@ -369,8 +444,14 @@ export function qualityGate(draft, topicInfo, settings, existingTitles = []) {
   }
   check(
     "no_ai_tells",
-    !/\b(delve|tapestry|ever-evolving|in today's fast-paced world|look no further|unlock the power)\b/i.test(body),
+    !/\b(delve|tapestry|ever-evolving|in today's fast-paced world|look no further|unlock the power|navigate the complexities|cutting-edge|game-changer|it's important to note|when it comes to|in the world of|plays a crucial role|seamless|elevate your)\b/i.test(body),
     5
+  );
+  check(
+    "no_em_dashes",
+    !/[\u2014\u2013]/.test(draft.contentHtml + draft.title + draft.metaTitle + draft.metaDescription),
+    5,
+    "em/en dashes are the loudest AI tell"
   );
 
   const totalWeight = checks.reduce((a, c) => a + c.weight, 0);

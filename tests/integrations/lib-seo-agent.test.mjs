@@ -688,3 +688,70 @@ test("similarity gate passes genuinely distinct content", async () => {
   assert.equal(job.qualityReport.similarityBlocked, false);
   assert.ok(job.qualityReport.maxSimilarity < 0.5);
 });
+
+// ----------------------------------------------------------------
+// Humanization + keyword bolding tests
+// ----------------------------------------------------------------
+import { boldKeywordsInHtml, sanitizeDashes } from "@/lib/seo-agent/generation";
+
+test("sanitizeDashes removes em/en dashes without artifacts", () => {
+  assert.equal(sanitizeDashes("Winter is coming — and batteries fail"), "Winter is coming, and batteries fail");
+  assert.equal(sanitizeDashes("costs \u2013 or more"), "costs, or more");
+  assert.ok(!/[\u2014\u2013]/.test(sanitizeDashes("a — b — c \u2013 d")));
+  assert.equal(sanitizeDashes("no dashes here"), "no dashes here");
+  // no double-comma artifacts
+  assert.ok(!sanitizeDashes("x —, y").includes(",,"));
+});
+
+test("boldKeywordsInHtml bolds all occurrences, preserves case", () => {
+  const out = boldKeywordsInHtml("<p>Brake repair matters. Get brake repair done.</p>", ["brake repair"]);
+  assert.ok(out.includes("<strong>Brake repair</strong>"));
+  assert.ok(out.includes("<strong>brake repair</strong>"));
+  assert.equal((out.match(/<strong>/g) || []).length, 2);
+});
+
+test("boldKeywordsInHtml never double-wraps overlapping keywords", () => {
+  const out = boldKeywordsInHtml("<p>brake repair scarborough is the target</p>", ["brake repair", "brake repair scarborough"]);
+  assert.ok(!out.includes("<strong><strong>"), "no nesting");
+  assert.ok(out.includes("<strong>brake repair scarborough</strong>"), "longest keyword wins whole");
+});
+
+test("boldKeywordsInHtml skips links, existing strong, and tag attributes", () => {
+  const out = boldKeywordsInHtml(
+    '<p title="brake repair">x</p><a href="/y">brake repair</a><strong>brake repair</strong>',
+    ["brake repair"]
+  );
+  assert.ok(out.includes('title="brake repair"'), "attribute untouched");
+  assert.equal((out.match(/<strong>/g) || []).length, 1, "only the pre-existing strong remains — nothing added");
+});
+
+test("qualityGate fails content with em-dashes", () => {
+  const draft = makeGoodPost();
+  draft.contentHtml = draft.contentHtml + "<p>winter driving — what to know</p>";
+  const gate = qualityGate(draft, { primaryKeyword: "brake repair" }, SETTINGS, []);
+  const dash = gate.checks.find((c) => c.name === "no_em_dashes");
+  assert.ok(dash, "dash check exists");
+  assert.equal(dash.ok, false);
+});
+
+test("qualityGate expanded AI-tell detection", () => {
+  const draft = makeGoodPost();
+  draft.contentHtml = "<p>When it comes to brake repair, it's important to note the cutting-edge solutions. " + "word ".repeat(900) + "</p>";
+  const gate = qualityGate(draft, { primaryKeyword: "brake repair" }, SETTINGS, []);
+  const tells = gate.checks.find((c) => c.name === "no_ai_tells");
+  assert.equal(tells.ok, false);
+});
+
+test("writePost output has dashes sanitized and keywords bolded", async () => {
+  __reset(); __resetProgrammed();
+  __programResponse(JSON.stringify({
+    title: "Brake Repair — Winter Guide",
+    excerpt: "e",
+    contentHtml: "<p>brake repair keeps you safe — especially in winter. brake repair matters.</p>",
+    metaTitle: "m", metaDescription: "d",
+  }));
+  const out = await writePost(CID, SETTINGS, { topic: "t", primaryKeywords: ["brake repair"], primaryKeyword: "brake repair", secondaryKeywords: [] });
+  assert.ok(!out.title.includes("\u2014"), "title dash-free");
+  assert.ok(!out.contentHtml.includes("\u2014"), "body dash-free");
+  assert.ok(out.contentHtml.includes("<strong>brake repair</strong>"), "keyword bolded in body");
+});

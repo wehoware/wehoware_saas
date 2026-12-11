@@ -345,6 +345,24 @@ const merged = [
     // funnel past 100%, since a repeat caller has many qualified rows.)
     const qualifiedGroups = groups.filter((g) => g.qualified && !g.noiseOnly).length;
     const noiseOnlyGroups = groups.filter((g) => g.noiseOnly).length;
+
+    // Daily series — computed over EVERY group in range, not the paginated
+    // slice the table renders. The dashboard is Toronto-anchored everywhere,
+    // so day boundaries match the shop's calendar, not UTC.
+    const TZ = "America/Toronto";
+    const dayKey = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    const dailyMap = new Map();
+    for (const g of groups) {
+      const t = new Date(g.firstTime || g.time);
+      if (isNaN(t)) continue;
+      const key = dayKey(t);
+      const b = dailyMap.get(key) || { day: key, leads: 0, qualified: 0, converted: 0 };
+      b.leads += 1;
+      if (g.qualified && !g.noiseOnly) b.qualified += 1;
+      if (g.converted) b.converted += 1;
+      dailyMap.set(key, b);
+    }
+    const daily = [...dailyMap.values()].sort((a, b) => a.day.localeCompare(b.day));
     const convertedGroups = groups.filter((g) => g.converted).length;
     const groupsTotal = groups.length;
     const items = groups.slice((page - 1) * limit, page * limit);
@@ -419,6 +437,7 @@ const merged = [
         pipelineCents: Math.max(0, revenueCents - collectedCents),
         bySource,
       },
+      daily,
       campaignPerf,
       keywordPerf,
       favoriteKeys,

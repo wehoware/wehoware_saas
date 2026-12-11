@@ -1161,17 +1161,33 @@ export default function LeadsPage() {
     return { rangeFromIso: from.toISOString(), rangeToIso: to.toISOString() };
   }, [applied]);
 
+  // Server-aggregated over every person in range (never the paginated slice)
+  // — then zero-filled across the whole window so gaps read honestly instead
+  // of compressing away quiet days.
   const dailySeries = useMemo(() => {
-    const buckets = {};
-    for (const l of leads) {
-      const day = dayKeyInTz(new Date(l.time), BUSINESS_TZ);
-      if (!buckets[day]) buckets[day] = { calls: 0, forms: 0 };
-      buckets[day][l.kind === "call" ? "calls" : "forms"] += 1;
+    const rows = data?.daily || [];
+    const byDay = new Map(rows.map((r) => [r.day, r]));
+    let fromD, toD;
+    if (rangeFromIso && rangeToIso) {
+      fromD = new Date(rangeFromIso);
+      toD = new Date(rangeToIso);
     }
-    return Object.entries(buckets)
-      .map(([day, v]) => ({ day: day.slice(5), ...v }))
-      .sort((a, b) => a.day.localeCompare(b.day));
-  }, [leads]);
+    if (!fromD || isNaN(fromD) || !toD || isNaN(toD)) {
+      return rows.map((r) => ({ ...r, day: r.day.slice(5) }));
+    }
+    const out = [];
+    const cursor = new Date(dayKeyInTz(fromD, BUSINESS_TZ) + "T12:00:00");
+    const endKey = dayKeyInTz(toD, BUSINESS_TZ);
+    let guard = 0;
+    while (dayKeyInTz(cursor, BUSINESS_TZ) <= endKey && guard < 800) {
+      const key = dayKeyInTz(cursor, BUSINESS_TZ);
+      const hit = byDay.get(key);
+      out.push({ day: key.slice(5), leads: hit?.leads || 0, qualified: hit?.qualified || 0, converted: hit?.converted || 0 });
+      cursor.setDate(cursor.getDate() + 1);
+      guard++;
+    }
+    return out;
+  }, [data, rangeFromIso, rangeToIso]);
 
   const sourceSeries = useMemo(() => {
     return Object.entries(summary.bySource || {})
@@ -1525,23 +1541,34 @@ export default function LeadsPage() {
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
         <Card>
-          <CardHeader>
-            <CardTitle className="text-sm font-medium">Leads per day</CardTitle>
+          <CardHeader className="pb-1">
+            <CardTitle className="text-sm font-medium flex items-center gap-3 flex-wrap">
+              Leads per day
+              <span className="flex items-center gap-3 text-[10px] font-normal text-muted-foreground">
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#2563eb] inline-block" /> leads</span>
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#f59e0b] inline-block" /> qualified</span>
+                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-[#16a34a] inline-block" /> converted</span>
+              </span>
+            </CardTitle>
           </CardHeader>
           <CardContent className="h-56">
-            {dailySeries.length === 0 ? (
+            {dailySeries.length === 0 || dailySeries.every((d) => !d.leads) ? (
               <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
                 No leads in this range yet
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={dailySeries}>
+                <BarChart data={dailySeries} barCategoryGap={dailySeries.length > 45 ? "8%" : "25%"} barGap={1}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="day" fontSize={11} tickLine={false} />
+                  <XAxis dataKey="day" fontSize={10} tickLine={false} minTickGap={dailySeries.length > 20 ? 24 : 4} />
                   <YAxis allowDecimals={false} fontSize={11} tickLine={false} width={24} />
-                  <Tooltip />
-                  <Bar dataKey="calls" name="Calls" stackId="a" fill="#E03A3A" radius={[0, 0, 0, 0]} />
-                  <Bar dataKey="forms" name="Forms" stackId="a" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                  <Tooltip
+                    cursor={{ fill: "rgba(0,0,0,0.04)" }}
+                    contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #e5e7eb" }}
+                  />
+                  <Bar dataKey="leads" name="Leads" fill="#2563eb" radius={[2, 2, 0, 0]} />
+                  <Bar dataKey="qualified" name="Qualified" fill="#f59e0b" radius={[2, 2, 0, 0]} />
+                  <Bar dataKey="converted" name="Converted" fill="#16a34a" radius={[2, 2, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}

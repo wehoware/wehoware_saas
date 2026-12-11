@@ -72,8 +72,9 @@ export default function SeoAgentAutomation() {
         setCounts(data.counts || {});
       }
       if (cRes?.ok) {
-        const data = await cRes.json();
-        setCategories(data.items || data.categories || data || []);
+        const raw = await cRes.json();
+        const list = Array.isArray(raw) ? raw : raw?.items || raw?.data || raw?.categories || [];
+        setCategories(Array.isArray(list) ? list : []);
       }
     } catch (err) {
       console.error(err);

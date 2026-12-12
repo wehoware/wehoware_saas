@@ -80,12 +80,8 @@ function callToEvent(call, crmSyncCfg) {
 const ringcentralConnector = {
   type: "ringcentral",
   label: "RingCentral",
-  description: "Turns phone calls into CRM contacts with the call on their timeline — inbound and outbound.",
-  credentialFields: [
-    { key: "apiKey", label: "Client ID", secret: true, required: true, help: "RingCentral app client id." },
-    { key: "apiSecret", label: "Client Secret", secret: true, required: true, help: "RingCentral app client secret." },
-    { key: "accessToken", label: "JWT Token", secret: true, required: true, help: "RingCentral JWT credential for the account." },
-  ],
+  description: "Turns phone calls into CRM contacts with the call on their timeline — inbound and outbound. No credentials needed: reads the call data already synced into the platform.",
+  credentialFields: [],
 
   async testConnection(integration) {
     // The CRM connector reads already-synced call rows, so "connection" here

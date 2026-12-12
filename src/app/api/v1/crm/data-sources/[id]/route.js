@@ -109,3 +109,24 @@ export const PUT = withAuth(async (request, { params }) => {
     return NextResponse.json({ error: "Failed to update data source" }, { status: 500 });
   }
 }, { allowedRoles: ["employee", "admin"] });
+
+export const DELETE = withAuth(async (request, { params }) => {
+  try {
+    const { prisma, user } = request;
+    const clientId = resolveClientId(user);
+    const { id } = await params;
+
+    const integration = await loadIntegration(prisma, id, clientId);
+    if (!integration) return NextResponse.json({ error: "Data source not found" }, { status: 404 });
+
+    // Disconnects the source only — imported contacts, activities and CRM sync
+    // run history are intentionally preserved. Integration logs/webhooks/events
+    // cascade with the row per the schema relations.
+    await prisma.wehowareIntegration.delete({ where: { id } });
+
+    return NextResponse.json({ data: { id, deleted: true } });
+  } catch (err) {
+    console.error("[DELETE /api/v1/crm/data-sources/[id]]", err);
+    return NextResponse.json({ error: "Failed to delete data source" }, { status: 500 });
+  }
+}, { allowedRoles: ["employee", "admin"] });

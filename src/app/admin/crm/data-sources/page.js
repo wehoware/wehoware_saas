@@ -33,8 +33,10 @@ import {
   Webhook,
   Pause,
   Play,
+  Trash2,
 } from "lucide-react";
 import AdminPageHeader from "@/components/AdminPageHeader";
+import ConfirmDialog from "@/components/ui/confirm-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import { toast } from "react-hot-toast";
 import { toastError } from "@/lib/toast-error";
@@ -73,6 +75,8 @@ export default function DataSourcesPage() {
   const [expandedId, setExpandedId] = useState(null);
   const [runHistory, setRunHistory] = useState({});
   const [busyAction, setBusyAction] = useState({});
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchData = useCallback(async () => {
     if (!activeClient) return;
@@ -183,6 +187,26 @@ export default function DataSourcesPage() {
     }
   }
 
+  async function deleteIntegration() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(`/api/v1/crm/data-sources/${deleteTarget.id}`, { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || "Failed to delete data source");
+      }
+      toast.success(`"${deleteTarget.name}" disconnected`);
+      setDeleteTarget(null);
+      if (expandedId === deleteTarget.id) setExpandedId(null);
+      fetchData();
+    } catch (err) {
+      toastError(err, "Failed to delete data source");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function toggleExpand(integration) {
     if (expandedId === integration.id) {
       setExpandedId(null);
@@ -281,6 +305,15 @@ export default function DataSourcesPage() {
                     )}
                     <Button variant="outline" size="sm" onClick={() => toggleStatus(integration)}>
                       {integration.status === "Active" ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
+                      onClick={() => setDeleteTarget(integration)}
+                      title="Disconnect and delete this source"
+                    >
+                      <Trash2 className="h-4 w-4" />
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => toggleExpand(integration)}>
                       {expandedId === integration.id ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -429,6 +462,19 @@ export default function DataSourcesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Delete confirmation */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
+        title={`Disconnect "${deleteTarget?.name}"?`}
+        message="This permanently removes the connection and its credentials — syncing and any webhook URL stop immediately. Contacts, deals and activities already imported into the CRM are NOT deleted."
+        confirmLabel="Disconnect source"
+        cancelLabel="Keep it"
+        onConfirm={deleteIntegration}
+        isLoading={deleting}
+        loadingLabel="Disconnecting..."
+      />
     </div>
   );
 }

@@ -381,7 +381,7 @@ test("processNormalizedEvent logs activity once — duplicates by type+time are 
     phone: "416-555-1234",
     firstName: "Sam",
     source: "PhoneCall",
-    activityType: "PhoneCall",
+    activityType: "Call",
     activityTitle: "Inbound call",
     direction: "Inbound",
     occurredAt,

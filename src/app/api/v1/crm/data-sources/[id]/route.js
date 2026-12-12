@@ -93,6 +93,15 @@ export const PUT = withAuth(async (request, { params }) => {
     if (body.sync_config !== undefined) {
       data.config = { ...(integration.config || {}), crmSync: body.sync_config };
     }
+    // Full resync: drop the incremental cursor so the next sync re-scans the
+    // source's whole history. Ingestion is idempotent (identity dedupe on
+    // contacts, type+time dedupe on activities) so this is safe to repeat.
+    if (body.reset_cursor === true) {
+      const config = { ...(integration.config || {}), ...(data.config || {}) };
+      delete config.crmCursor;
+      data.config = config;
+      data.lastSyncAt = null;
+    }
 
     const updated = await prisma.wehowareIntegration.update({ where: { id }, data });
     return NextResponse.json({

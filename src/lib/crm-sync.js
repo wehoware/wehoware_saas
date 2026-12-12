@@ -37,7 +37,7 @@ async function activityAlreadyLogged(clientId, contactId, type, occurredAt) {
  * Returns counters { created, updated, activityLogged }.
  */
 export async function processNormalizedEvent({ clientId, connectorType, event, fireTriggers = true }) {
-  const counters = { created: 0, updated: 0, activityLogged: 0, contactId: null };
+  const counters = { created: 0, updated: 0, activityLogged: 0, activityError: 0, contactId: null };
 
   const result = await upsertCrmContact({
     clientId,
@@ -59,20 +59,25 @@ export async function processNormalizedEvent({ clientId, connectorType, event, f
   if (result.updated) counters.updated = 1;
 
   if (event.kind === "activity" && event.activityType) {
-    const occurredAt = event.occurredAt ? new Date(event.occurredAt) : new Date();
-    const dupe = await activityAlreadyLogged(clientId, result.contact.id, event.activityType, occurredAt);
-    if (!dupe) {
-      await logCrmActivity({
-        clientId,
-        contactId: result.contact.id,
-        type: event.activityType,
-        direction: event.direction || "Inbound",
-        title: event.activityTitle || `${connectorType} event`,
-        description: event.activityDescription || null,
-        completedAt: occurredAt,
-        metadata: event.metadata || undefined,
-      });
-      counters.activityLogged = 1;
+    try {
+      const occurredAt = event.occurredAt ? new Date(event.occurredAt) : new Date();
+      const dupe = await activityAlreadyLogged(clientId, result.contact.id, event.activityType, occurredAt);
+      if (!dupe) {
+        await logCrmActivity({
+          clientId,
+          contactId: result.contact.id,
+          type: event.activityType,
+          direction: event.direction || "Inbound",
+          title: event.activityTitle || `${connectorType} event`,
+          description: event.activityDescription || null,
+          completedAt: occurredAt,
+          metadata: event.metadata || undefined,
+        });
+        counters.activityLogged = 1;
+      }
+    } catch (err) {
+      counters.activityError = 1;
+      console.error(`[crm-sync] activity log failed (${event.activityType}):`, err?.message || err);
     }
   }
 
@@ -84,14 +89,11 @@ export async function processNormalizedEvent({ clientId, connectorType, event, f
   }
 
   if (fireTriggers) {
-    const triggerType = result.created
-      ? "contact_created"
-      : result.updated
-        ? "contact_updated"
-        : event.kind === "activity" && event.activityType === "PhoneCall"
-          ? "call_received"
-          : null;
-    if (triggerType) {
+    const triggerTypes = [];
+    if (result.created) triggerTypes.push("contact_created");
+    else if (result.updated) triggerTypes.push("contact_updated");
+    if (event.kind === "activity" && event.activityType === "Call") triggerTypes.push("call_received");
+    for (const triggerType of triggerTypes) {
       try {
         await fireCrmTrigger(clientId, triggerType, {
           contact: result.contact,
@@ -128,7 +130,7 @@ export async function runCrmSyncForIntegration(integration, { trigger = "manual"
     },
   });
 
-  const totals = { itemsFetched: 0, contactsCreated: 0, contactsUpdated: 0, activitiesLogged: 0 };
+  const totals = { itemsFetched: 0, contactsCreated: 0, contactsUpdated: 0, activitiesLogged: 0, activityErrors: 0, eventErrors: 0 };
 
   try {
     const cursor = integration.config?.crmCursor || null;
@@ -145,7 +147,9 @@ export async function runCrmSyncForIntegration(integration, { trigger = "manual"
         totals.contactsCreated += counters.created;
         totals.contactsUpdated += counters.updated;
         totals.activitiesLogged += counters.activityLogged;
+        totals.activityErrors += counters.activityError;
       } catch (err) {
+        totals.eventErrors += 1;
         console.error(`[crm-sync] event failed for integration ${integration.id}:`, err?.message || err);
       }
     }
@@ -159,6 +163,7 @@ export async function runCrmSyncForIntegration(integration, { trigger = "manual"
         contactsCreated: totals.contactsCreated,
         contactsUpdated: totals.contactsUpdated,
         activitiesLogged: totals.activitiesLogged,
+        meta: { trigger, activityErrors: totals.activityErrors, eventErrors: totals.eventErrors },
       },
     });
 

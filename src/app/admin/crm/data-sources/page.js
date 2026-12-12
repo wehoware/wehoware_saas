@@ -207,6 +207,29 @@ export default function DataSourcesPage() {
     }
   }
 
+  async function fullResync(integration) {
+    setBusyAction((b) => ({ ...b, [integration.id]: "resync" }));
+    try {
+      const resetRes = await fetch(`/api/v1/crm/data-sources/${integration.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset_cursor: true }),
+      });
+      if (!resetRes.ok) throw new Error("Failed to reset sync cursor");
+      const syncRes = await fetch(`/api/v1/crm/data-sources/${integration.id}/sync`, { method: "POST" });
+      const json = await syncRes.json().catch(() => ({}));
+      if (!syncRes.ok) throw new Error(json.error || "Resync failed");
+      const d = json.data || {};
+      toast.success(`Full resync done — ${d.contacts_created ?? 0} created, ${d.contacts_updated ?? 0} updated, ${d.activities_logged ?? 0} activities`);
+      setRunHistory((h) => ({ ...h, [integration.id]: undefined }));
+      fetchData();
+    } catch (err) {
+      toastError(err, "Full resync failed");
+    } finally {
+      setBusyAction((b) => ({ ...b, [integration.id]: null }));
+    }
+  }
+
   async function toggleExpand(integration) {
     if (expandedId === integration.id) {
       setExpandedId(null);
@@ -337,6 +360,20 @@ export default function DataSourcesPage() {
                         <p className="text-xs text-indigo-700 mt-2">
                           POST JSON with email, phone, name, company — works with Zapier, Make, n8n, or any tool that can send a webhook.
                         </p>
+                      </div>
+                    )}
+                    {integration.connector !== "webhook" && (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={busyAction[integration.id] === "resync"}
+                          onClick={() => fullResync(integration)}
+                        >
+                          {busyAction[integration.id] === "resync" ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <RefreshCw className="h-4 w-4 mr-1" />}
+                          Full resync
+                        </Button>
+                        <span className="text-xs text-gray-500">Re-scans the entire source history — safe, duplicates are automatically skipped.</span>
                       </div>
                     )}
                     <div>

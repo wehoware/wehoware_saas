@@ -58,7 +58,7 @@ function callToEvent(call, crmSyncCfg) {
     company: null,
     source: "PhoneCall",
     tags: ["phone-call"],
-    activityType: "PhoneCall",
+    activityType: "Call",
     activityTitle: `${directionLabel} call${outcome}`,
     activityDescription: [
       call.callerName ? `Caller: ${call.callerName}` : null,

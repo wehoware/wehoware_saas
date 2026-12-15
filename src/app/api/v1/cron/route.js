@@ -60,9 +60,19 @@ const JOB_HANDLERS = {
     const clientId = process.env.GOOGLE_ADS_WEHOWARE_CLIENT_ID || process.env.RINGCENTRAL_WEHOWARE_CLIENT_ID;
     if (!clientId) return { skipped: true, reason: "no client id env" };
     const to = process.env.OPS_REPORT_EMAIL || "akhil@wehoware.com";
-    const runParam = new URL(request.url).searchParams.get("run") === "10pm" ? "10pm" : "5pm";
+    const sp = new URL(request.url).searchParams;
+    const runParam = sp.get("run") === "10pm" ? "10pm" : "5pm";
 
+    // Self-guard: the job only sends when the shop clock actually reads the
+    // hour the run claims — schedulers may fire it at several UTC hours to
+    // cover DST, and the extras no-op here instead of double-sending.
+    // ?force=1 overrides (manual testing).
     const now = new Date();
+    const torontoHour = Number(new Intl.DateTimeFormat("en-CA", { timeZone: BUSINESS_TZ, hour: "numeric", hour12: false }).format(now));
+    const wantHour = runParam === "10pm" ? 22 : 17;
+    if (sp.get("force") !== "1" && torontoHour !== wantHour) {
+      return { skipped: true, reason: `shop hour is ${torontoHour}, not ${wantHour}`, run: runParam };
+    }
     const from = startOfDayInTz(now, BUSINESS_TZ);
     const dayLabel = new Intl.DateTimeFormat("en-CA", { timeZone: BUSINESS_TZ, weekday: "short", month: "short", day: "numeric" }).format(now);
 

@@ -279,6 +279,58 @@ const TEMPLATES = {
     const text = `Appointment ${label}${actorLabel ? ` ${actorLabel}` : ""}${client_name ? ` for ${client_name}` : ""}\n\nGuest: ${guest_name}\nEmail: ${guest_email}${guest_phone ? `\nPhone: ${guest_phone}` : ""}${appointment_type ? `\nType: ${appointment_type}` : ""}${old_scheduled_at && event === "rescheduled" ? `\nOld time: ${old_scheduled_at}` : ""}${scheduled_at ? `\n${event === "rescheduled" ? "New time" : "Scheduled"}: ${scheduled_at}` : ""}${status ? `\nStatus: ${status}` : ""}${notes ? `\nNotes: ${notes}` : ""}${admin_url ? `\n\nView in dashboard: ${admin_url}` : ""}`;
     return { subject, html, text };
   },
+
+  "ops.daily_report": (ctx) => {
+    const {
+      period_label, run_label, headline, brief = [], numbers = {},
+      losses = [], coaching = [], wins = [], marketing = [], dashboard_url,
+    } = ctx;
+    const esc = escapeHtml;
+    const subject = `RapidFix ${run_label || "daily"} report — ${period_label}${headline ? ` — ${String(headline).slice(0, 80)}` : ""}`;
+    const num = (label, value, sub) => value != null ? `
+          <td style="padding:6px 10px;text-align:center;">
+            <div style="font-size:20px;font-weight:700;">${esc(value)}</div>
+            <div style="font-size:11px;color:#6b7280;">${esc(label)}${sub ? `<br>${esc(sub)}` : ""}</div>
+          </td>` : "";
+    const list = (items, render) => (Array.isArray(items) && items.length)
+      ? `<ul style="margin:6px 0;padding-left:18px;">${items.map((it) => `<li style="margin:3px 0;">${render(it)}</li>`).join("")}</ul>`
+      : "";
+    const bodyHtml = `
+        <h2 style="margin-top:0;font-size:18px;">RapidFix — ${esc(run_label || "end-of-day")} · ${esc(period_label)}</h2>
+        ${headline ? `<p style="background:#f3e8ff;border:1px solid #e9d5ff;border-radius:6px;padding:10px 12px;font-weight:600;">${esc(headline)}</p>` : ""}
+        <table style="width:100%;border-collapse:collapse;margin:12px 0;"><tr>
+          ${num("calls", numbers.calls)}
+          ${num("new leads", numbers.newLeads)}
+          ${num("qualified", numbers.qualified)}
+          ${num("converted", numbers.converted)}
+          ${num("collected", numbers.collected != null ? "$" + numbers.collected : null)}
+        </tr></table>
+        ${list(brief, (l) => `<strong>${esc(l)}</strong>`)}
+        ${losses.length ? `<h3 style="font-size:14px;margin:16px 0 4px;">Money leaks — new leads that didn't book</h3>` : ""}
+        ${list(losses, (l) => `${esc(l.who || "")} — <em>${esc(l.why || "")}</em>${l.fix ? `<br><span style="color:#6b7280;">→ ${esc(l.fix)}</span>` : ""}`)}
+        ${coaching.length ? `<h3 style="font-size:14px;margin:16px 0 4px;">Staff coaching</h3>` : ""}
+        ${list(coaching, esc)}
+        ${wins.length ? `<h3 style="font-size:14px;margin:16px 0 4px;">What went well</h3>` : ""}
+        ${list(wins, esc)}
+        ${marketing.length ? `<h3 style="font-size:14px;margin:16px 0 4px;">Marketing / line quality</h3>` : ""}
+        ${list(marketing, esc)}
+        ${dashboard_url ? `<p style="margin-top:18px;"><a href="${esc(dashboard_url)}" style="background:#111;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none;display:inline-block;">Open the live dashboard</a></p>` : ""}
+    `;
+    const html = shell({
+      title: subject,
+      bodyHtml,
+      footer: "Automated end-of-day analysis from WeHowAre call intelligence. Replies are not monitored.",
+    });
+    const lines = [];
+    lines.push(`RapidFix ${run_label || "daily"} report — ${period_label}`);
+    if (headline) lines.push("", headline);
+    if (numbers.calls != null) lines.push("", `calls ${numbers.calls} · new leads ${numbers.newLeads ?? 0} · qualified ${numbers.qualified ?? 0} · converted ${numbers.converted ?? 0} · collected $${numbers.collected ?? 0}`);
+    if (brief.length) { lines.push(""); for (const l of brief) lines.push(`• ${l}`); }
+    if (losses.length) { lines.push("", "Money leaks:"); for (const l of losses) lines.push(`• ${l.who || ""} — ${l.why || ""}${l.fix ? ` → ${l.fix}` : ""}`); }
+    if (coaching.length) { lines.push("", "Staff coaching:"); for (const l of coaching) lines.push(`• ${l}`); }
+    if (dashboard_url) lines.push("", `Dashboard: ${dashboard_url}`);
+    return { subject, html, text: lines.join("\n") };
+  },
 };
 
 export function listTemplates() {

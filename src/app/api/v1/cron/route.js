@@ -27,6 +27,9 @@ import { runRingCentralCallSync } from "@/lib/ringcentral";
 import { runSeoAgentDispatcher } from "@/lib/seo-agent/dispatcher";
 import { syncGoogleCallTruth, syncAdsCampaigns } from "@/lib/google-ads";
 import { runSeoAutoApplyDispatcher } from "@/lib/seo-agent/apply-suggestions";
+import { generateOpsReport } from "@/lib/leads/ops-report";
+import { sendEmail } from "@/lib/email/ses";
+import { startOfDayInTz, dayKeyInTz, BUSINESS_TZ } from "@/lib/timezone";
 
 const CRON_SECRET = process.env.CRON_SECRET;
 
@@ -49,6 +52,48 @@ const JOB_HANDLERS = {
     const clientId = process.env.GOOGLE_ADS_WEHOWARE_CLIENT_ID || process.env.RINGCENTRAL_WEHOWARE_CLIENT_ID;
     if (!clientId) return { skipped: true, reason: "no client id env" };
     return syncAdsCampaigns(clientId, { days: 30 });
+  },
+  // End-of-day operations report — emailed to the owner at 5pm + 10pm Toronto.
+  // Analyze everything of the day: calls, first-time leads, conversion
+  // outcomes and WHY the unconverted leaked. ?run=5pm|10pm labels the send.
+  daily_ops_report: async (request) => {
+    const clientId = process.env.GOOGLE_ADS_WEHOWARE_CLIENT_ID || process.env.RINGCENTRAL_WEHOWARE_CLIENT_ID;
+    if (!clientId) return { skipped: true, reason: "no client id env" };
+    const to = process.env.OPS_REPORT_EMAIL || "akhil@wehoware.com";
+    const runParam = new URL(request.url).searchParams.get("run") === "10pm" ? "10pm" : "5pm";
+
+    const now = new Date();
+    const from = startOfDayInTz(now, BUSINESS_TZ);
+    const dayLabel = new Intl.DateTimeFormat("en-CA", { timeZone: BUSINESS_TZ, weekday: "short", month: "short", day: "numeric" }).format(now);
+
+    const { report, stats } = await generateOpsReport(clientId, {
+      from, to: now, periodLabel: `${dayLabel} (today so far)`,
+    });
+
+    const sent = await sendEmail({
+      clientId,
+      to,
+      template: "ops.daily_report",
+      context: {
+        period_label: dayLabel,
+        run_label: runParam === "10pm" ? "10pm final" : "5pm wrap",
+        headline: report?.headline || "",
+        brief: Array.isArray(report?.ceo_brief) ? report.ceo_brief : [],
+        numbers: {
+          calls: stats.interactions,
+          newLeads: stats.newLeads,
+          qualified: stats.qualifiedNew,
+          converted: stats.converted,
+          collected: stats.revenueDollars,
+        },
+        losses: Array.isArray(report?.conversion_losses) ? report.conversion_losses.slice(0, 5) : [],
+        coaching: Array.isArray(report?.staff_coaching) ? report.staff_coaching.slice(0, 4) : [],
+        wins: Array.isArray(report?.what_went_well) ? report.what_went_well.slice(0, 3) : [],
+        marketing: Array.isArray(report?.marketing_notes) ? report.marketing_notes.slice(0, 3) : [],
+        dashboard_url: "https://www.app.wehoware.ca/admin/calls",
+      },
+    });
+    return { emailed: sent?.status || "unknown", to, run: runParam, stats: { newLeads: stats.newLeads, converted: stats.converted } };
   },
 };
 
@@ -81,7 +126,7 @@ export async function POST(request) {
 
   const startedAt = Date.now();
   try {
-    await handler();
+    await handler(request);
     const durationMs = Date.now() - startedAt;
     console.info(`[cron] ${jobType} completed in ${durationMs}ms`);
     return NextResponse.json({ success: true, job: jobType, durationMs });

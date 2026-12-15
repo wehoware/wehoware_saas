@@ -19,8 +19,8 @@
 import { NextResponse } from "next/server";
 import { withAuth } from "../../utils/auth-middleware";
 import { prisma } from "@/lib/prisma";
-import { groupInteractions } from "@/lib/leads/group";
-import { lineForCall, LINE_REGISTRY } from "@/lib/call-tracking/lines";
+import { loadLeadScope } from "@/lib/leads/scope";
+import { LINE_REGISTRY } from "@/lib/call-tracking/lines";
 
 const MAX_LIMIT = 200;
 const FETCH_CAP = 2000; // merge happens in memory — bound the fetch per table
@@ -185,38 +185,37 @@ export const GET = withAuth(async (request) => {
     if (Object.keys(timeFilter).length) pvWhere.viewedAt = timeFilter;
     if (webScope) Object.assign(pvWhere, webScope);
 
-    const take = FETCH_CAP; // grouping needs the full range — pagination applies to groups, not raw rows
+    // ---- two layers, one honest story --------------------------------------
+    // Row-level aggregates power the activity cards (events: calls made,
+    // clicks, missed) — they are event counts and stay event counts.
+    // Person-level truth (the feed, funnel, chart) flows through the shared
+    // scope — the same module the AI report uses, so numbers can never drift.
+    const scope = await loadLeadScope(clientId, {
+      from, to,
+      type: type || undefined,
+      direction: url.searchParams.get("direction") || undefined,
+      line: url.searchParams.get("line") || undefined,
+      status: url.searchParams.get("status") || undefined,
+      flag: url.searchParams.get("flag") || undefined,
+      verdict: url.searchParams.get("verdict") || undefined,
+      source: sourceParam && sourceParam !== "all" ? sourceParam : undefined,
+      campaign: url.searchParams.get("campaign") !== "all" ? url.searchParams.get("campaign") : undefined,
+      keyword: url.searchParams.get("keyword") !== "all" ? url.searchParams.get("keyword") : undefined,
+      favorite: url.searchParams.get("favorite") === "true" || undefined,
+      q: url.searchParams.get("q") || undefined,
+    });
 
     const [
-      calls, leads, callsTotal, callsIn, callsOut, leadsTotal, clicks, requestClicks, spokeCalls, sessionViewCounts, pageviews, visitors,
-      missed, qualified, convertedCalls, convertedLeads,
-      revCalls, revLeads, paidCalls, paidLeads, bySourceCalls, bySourceLeads,
+      callsTotal, callsIn, callsOut, leadsTotal, clicks, requestClicks, spokeCalls, sessionViewCounts, pageviews, visitors,
+      missed, qualified,
     ] = await Promise.all([
-      wantCalls
-        ? prisma.wehowareCallEvent.findMany({
-            where: callWhere,
-            orderBy: { startTime: "desc" },
-            take,
-            include: { matchedClick: { select: CLICK_SELECT } },
-          })
-        : Promise.resolve([]),
-      wantLeads
-        ? prisma.wehowareLeadEvent.findMany({
-            where: leadWhere,
-            orderBy: { submittedAt: "desc" },
-            take,
-          })
-        : Promise.resolve([]),
       wantCalls ? prisma.wehowareCallEvent.count({ where: callAggWhere }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, direction: "Inbound" } }) : Promise.resolve(0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, direction: "Outbound" } }) : Promise.resolve(0),
       wantLeads ? prisma.wehowareLeadEvent.count({ where: leadWhere }) : Promise.resolve(0),
       prisma.wehowareCallClick.count({ where: { ...clickWhere, OR: [{ href: { startsWith: "tel:" } }, { href: null }] } }),
       prisma.wehowareCallClick.count({ where: { ...clickWhere, href: { contains: "/request" } } }),
-      // Click → spoke: inbound answered calls in range that were correlated
-      // to a tel: click — the "did the click become a conversation" signal.
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, direction: "Inbound", missedCall: false, matchedClickId: { not: null } } }) : Promise.resolve(0),
-      // Bounce detection needs per-session pageview counts — computed below.
       prisma.wehowarePageview
         .groupBy({ by: ["sessionToken"], where: { ...pvWhere, sessionToken: { not: null } }, _count: { _all: true }, orderBy: { sessionToken: "asc" }, take: 5000 })
         .catch(() => []),
@@ -226,70 +225,19 @@ export const GET = withAuth(async (request) => {
         .then((rows) => rows.filter((r) => r.sessionToken).length)
         .catch(() => 0),
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, missedCall: true } }) : Promise.resolve(0),
-      // Qualified means genuinely new inquiry — existing customers checking
-      // their vehicle status, vendors and spam never count, even when a
-      // ShopMonkey match exists (repeat customers match by design).
-      // Unanalyzed calls (null verdict) still count — they're unknowns, not exclusions.
       wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, qualified: true, OR: [{ aiVerdict: null }, { aiVerdict: { notIn: ["status_check", "vendor", "spam", "wrong_number"] } }] } }) : Promise.resolve(0),
-      wantCalls ? prisma.wehowareCallEvent.count({ where: { ...callAggWhere, converted: true } }) : Promise.resolve(0),
-      wantLeads ? prisma.wehowareLeadEvent.count({ where: { ...leadWhere, converted: true } }) : Promise.resolve(0),
-      wantCalls
-        ? prisma.wehowareCallEvent.aggregate({ where: callAggWhere, _sum: { revenueCents: true } })
-        : Promise.resolve({ _sum: { revenueCents: 0 } }),
-      wantLeads
-        ? prisma.wehowareLeadEvent.aggregate({ where: leadWhere, _sum: { revenueCents: true } })
-        : Promise.resolve({ _sum: { revenueCents: 0 } }),
-      wantCalls
-        ? prisma.wehowareCallEvent.aggregate({ where: { ...callAggWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
-        : Promise.resolve({ _sum: { revenueCents: 0 } }),
-      wantLeads
-        ? prisma.wehowareLeadEvent.aggregate({ where: { ...leadWhere, orderPaidAt: { not: null } }, _sum: { revenueCents: true } })
-        : Promise.resolve({ _sum: { revenueCents: 0 } }),
-      wantCalls
-        ? prisma.wehowareCallEvent.groupBy({ by: ["attributedSource"], where: callAggWhere, _count: { _all: true } })
-        : Promise.resolve([]),
-      wantLeads
-        ? prisma.wehowareLeadEvent.groupBy({ by: ["attributedSource"], where: leadWhere, _count: { _all: true } })
-        : Promise.resolve([]),
     ]);
 
-    // Identity resolution: one row per person. Direction is intentionally
-    // NOT in the DB where — outbound calls fold into the lead's timeline;
-    // the direction filter applies to the group as a whole instead.
-        // Line + channel derivation via the shared registry: ext 111
-    // (437-836-4848, ads/website/GBP inbound) vs ext 110 (437-567-3838,
-    // marketing/outbound). Direction-aware — outbound calls classify on
-    // the caller-ID line they went out from.
-    for (const c of calls) {
-      const entry = lineForCall(c);
-      c.line = entry?.key || "other";
-      // Human correction wins over the AI label; the original verdict stays
-      // untouched in aiVerdict for audit.
-      c.effectiveVerdict = c.aiDetails?.verdictOverride || c.aiVerdict || null;
-      const mc = c.matchedClick;
-      // Priority matters: gclid is unambiguous paid traffic; GBP-UTM must be
-      // tested BEFORE generic google matching since GBP listings are often
-      // tagged utm_source=google (and ours will use utm_source=gbp).
-      const gbpUtm = /gbp|business.?profile/i.test(`${mc?.utmSource || ""} ${mc?.utmMedium || ""}`);
-      c.channel = mc?.gclid ? "google-ads"
-        : gbpUtm ? "gbp"
-        : /google/i.test(mc?.utmSource || "") ? "google-ads"
-        : mc ? "web-click"
-        : entry?.channel || "unknown";
-    }
+    const { groups, stats, daily, truncated } = scope;
+    const groupsTotal = groups.length;
+    const items = groups.slice((page - 1) * limit, page * limit);
 
-const merged = [
-      ...calls.map((c) => ({ kind: "call", time: c.startTime, ...c })),
-      ...leads.map((l) => ({ kind: "form", time: l.submittedAt, ...l })),
-    ];
-    // Favorites — stored in wehoware_settings as a JSON array of identity
-    // keys (last-10 phone digits or lowercase email), zero schema cost.
+    // Favorites + notes ride with every payload — zero schema cost settings.
     const favRow = await prisma.wehowareSetting.findUnique({
       where: { clientId_settingKey: { clientId, settingKey: "lead_favorites" } },
     }).catch(() => null);
     let favoriteKeys = [];
     try { favoriteKeys = JSON.parse(favRow?.settingValue || "[]"); } catch { favoriteKeys = []; }
-    const favSet = new Set(favoriteKeys);
 
     const notesRow = await prisma.wehowareSetting.findUnique({
       where: { clientId_settingKey: { clientId, settingKey: "lead_notes" } },
@@ -297,96 +245,7 @@ const merged = [
     let notesMap = {};
     try { notesMap = JSON.parse(notesRow?.settingValue || "{}"); } catch { notesMap = {}; }
 
-    let groups = groupInteractions(merged);
-
-    const directionParam = url.searchParams.get("direction");
-    // Explicit-only filtering: the UI sends direction=Inbound for its default
-    // view, so an absent param means the user chose "All directions" — filtering
-    // here would silently hide pure-outbound people from that view.
-    if (directionParam === "Outbound") groups = groups.filter((g) => g.pureOutbound);
-    else if (directionParam === "Inbound") groups = groups.filter((g) => !g.pureOutbound);
-
-    // Line filter — which tracked number the person interacted on. A lead
-    // who touched both lines appears under either filter (truthfully —
-    // they did interact there); "other" catches anything unregistered.
-    const lineParam = url.searchParams.get("line");
-    if (lineParam === "ext110" || lineParam === "ext111" || lineParam === "other") {
-      groups = groups.filter((g) =>
-        g.interactions.some((r) => r.kind === "call" && (r.line || "other") === lineParam)
-      );
-    }
-
-    // Multi-select aware: comma-separated values OR together within the group.
-    const flagSel = (url.searchParams.get("flag") || "").split(",").filter(Boolean);
-    if (flagSel.length) {
-      groups = groups.filter((g) => flagSel.some((f) =>
-        f === "qualified" ? g.qualified : f === "converted" ? g.converted : false
-      ));
-    }
-
-    // Favorites + campaign/keyword are person-level filters, applied to groups.
-    if (url.searchParams.get("favorite") === "true") {
-      groups = groups.filter((g) => favSet.has(g.favKey));
-    }
-    const campaignParam = (url.searchParams.get("campaign") || "").toLowerCase();
-    if (campaignParam) groups = groups.filter((g) => (g.utmCampaign || "").toLowerCase().includes(campaignParam));
-    const keywordParam = (url.searchParams.get("keyword") || "").toLowerCase();
-    if (keywordParam) groups = groups.filter((g) => (g.utmTerm || "").toLowerCase().includes(keywordParam));
-
-    const statusSel = (url.searchParams.get("status") || "").split(",").filter(Boolean);
-    if (statusSel.length) {
-      groups = groups.filter((g) => statusSel.some((s) =>
-        s === "missed" ? g.counts.missed > 0 : s === "answered" ? g.counts.inbound > g.counts.missed : false
-      ));
-    }
-
-    // Verdict filter — AI classification with manual override layered on.
-    // Person-level: anyone with at least one matching call interaction.
-    const verdictSel = (url.searchParams.get("verdict") || "").split(",").filter(Boolean);
-    if (verdictSel.length) {
-      const wanted = new Set(verdictSel);
-      groups = groups.filter((g) =>
-        (g.interactions || []).some((r) => r.kind === "call" && wanted.has(r.effectiveVerdict || r.aiVerdict))
-      );
-    }
-
-    // Group-level funnel counts — one person counts once regardless of how
-    // many interactions they have. (Row-level SQL counts would inflate the
-    // funnel past 100%, since a repeat caller has many qualified rows.)
-    const qualifiedGroups = groups.filter((g) => g.qualified && !g.noiseOnly).length;
-    const noiseOnlyGroups = groups.filter((g) => g.noiseOnly).length;
-
-    // Daily series — computed over EVERY group in range, not the paginated
-    // slice the table renders. The dashboard is Toronto-anchored everywhere,
-    // so day boundaries match the shop's calendar, not UTC.
-    const TZ = "America/Toronto";
-    const dayKey = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-    const dailyMap = new Map();
-    for (const g of groups) {
-      const t = new Date(g.firstTime || g.time);
-      if (isNaN(t)) continue;
-      const key = dayKey(t);
-      const b = dailyMap.get(key) || { day: key, leads: 0, qualified: 0, converted: 0 };
-      b.leads += 1;
-      if (g.qualified && !g.noiseOnly) b.qualified += 1;
-      if (g.converted) b.converted += 1;
-      dailyMap.set(key, b);
-    }
-    const daily = [...dailyMap.values()].sort((a, b) => a.day.localeCompare(b.day));
-    const convertedGroups = groups.filter((g) => g.converted).length;
-    const groupsTotal = groups.length;
-    const items = groups.slice((page - 1) * limit, page * limit);
-
-    const bySource = {};
-    for (const s of [...bySourceCalls, ...bySourceLeads]) {
-      const key = s.attributedSource || "unprocessed";
-      bySource[key] = (bySource[key] || 0) + s._count._all;
-    }
-
-    const revenueCents = (revCalls._sum.revenueCents || 0) + (revLeads._sum.revenueCents || 0);
-    const collectedCents = (paidCalls._sum.revenueCents || 0) + (paidLeads._sum.revenueCents || 0);
-
-        // Campaign/keyword performance rollups — from clicks carried on the
+    // Campaign/keyword performance rollups — from clicks carried on the
     // in-scope groups, so dropdowns reflect the active date range/filters.
     const perf = { campaigns: new Map(), keywords: new Map() };
     for (const g of groups) {
@@ -417,10 +276,14 @@ const merged = [
 
     return NextResponse.json({
       summary: {
-        leads: groupsTotal, // unique people, not interactions
-        qualifiedLeads: qualifiedGroups,
-        noiseOnlyLeads: noiseOnlyGroups,
-        convertedLeads: convertedGroups,
+        leads: groupsTotal, // unique people in window, returning included (operations count)
+        leadsNew: stats.leadsNew, // first-time-ever in window — the intake funnel counts these
+        returning: stats.returning,
+        qualifiedLeads: stats.qualifiedAll,
+        qualifiedNew: stats.qualifiedNew,
+        noiseOnlyLeads: stats.noiseOnlyLeads,
+        convertedLeads: stats.convertedLeads,
+        truncated, // true when the window held more rows than the scan cap — honest about incompleteness
         calls: callsTotal,
         callsIn,
         callsOut,
@@ -441,11 +304,11 @@ const merged = [
         visitors,
         missed,
         qualified,
-        converted: convertedCalls + convertedLeads,
-        revenueCents,
-        collectedCents,
-        pipelineCents: Math.max(0, revenueCents - collectedCents),
-        bySource,
+        converted: stats.convertedLeads,
+        revenueCents: stats.revenueCents,
+        collectedCents: stats.collectedCents,
+        pipelineCents: stats.pipelineCents,
+        bySource: stats.bySource,
       },
       daily,
       campaignPerf,

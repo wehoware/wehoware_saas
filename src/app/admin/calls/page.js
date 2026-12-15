@@ -84,19 +84,26 @@ const SOURCE_LABELS = {
   direct: "Direct",
   referral: "Referral",
   no_web_signal: "Offline / GBP",
+  "gbp-offline": "Offline / GBP",
+  "marketing-line": "Marketing line",
+  "direct-line": "Direct line",
+  offline: "Offline",
+  pending: "Pending",
   unprocessed: "Pending",
 };
 
+// Values must match group-level displaySource keys — the scope filters on
+// exactly these. no_web_signal never appears there (it resolves into the
+// line-derived buckets), so it is not an option anymore.
 const SOURCE_OPTIONS = [
   ["google_ads", "Google Ads"],
   ["meta_ads", "Meta Ads"],
   ["google_organic", "Google Organic"],
   ["direct", "Direct"],
   ["referral", "Referral"],
-  ["no_web_signal", "Offline / GBP"],
   ["gbp-offline", "Offline / GBP"],
   ["marketing-line", "Marketing line"],
-  ["offline", "Offline"],
+  ["offline", "Offline (other)"],
   ["utm", "UTM tagged"],
   ["pending", "Pending (unattributed)"],
 ];
@@ -863,10 +870,14 @@ export default function LeadsPage() {
     return () => clearTimeout(t);
   }, [qInput]);
 
+  const fetchSeq = useState(() => ({ n: 0 }))[0];
   const fetchLeads = useCallback(async () => {
     if (!activeClient) return;
     const { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, verdict, favOnly } = applied;
     const customRange = Boolean(customFrom && customTo);
+    // Sequence guard: rapid Apply-then-paginate fires overlapping fetches —
+    // only the newest may write state, or the table renders stale data.
+    const seq = ++fetchSeq.n;
     setLoading(true);
     try {
       // All range math is anchored to the shop timezone (BUSINESS_TZ) so
@@ -890,7 +901,7 @@ export default function LeadsPage() {
         page: String(page),
       });
       if (type !== "all") params.set("type", type);
-      if (direction !== "all") params.set("direction", direction);
+      if (direction !== "all" && type !== "form") params.set("direction", direction);
       if (line !== "all") params.set("line", line);
       if (status !== "all" && type !== "form") params.set("status", status);
       if (flag !== "all") params.set("flag", flag);
@@ -902,11 +913,12 @@ export default function LeadsPage() {
       if (q) params.set("q", q);
       const res = await fetch(`/api/v1/leads?${params}`);
       if (!res.ok) throw new Error(`Failed to load leads (${res.status})`);
-      setData(await res.json());
+      const json = await res.json();
+      if (seq === fetchSeq.n) setData(json);
     } catch (err) {
-      toast.error(err.message || "Failed to load leads");
+      if (seq === fetchSeq.n) toast.error(err.message || "Failed to load leads");
     } finally {
-      setLoading(false);
+      if (seq === fetchSeq.n) setLoading(false);
     }
   }, [activeClient, applied, q, page, pageSize]);
 
@@ -914,32 +926,41 @@ export default function LeadsPage() {
     if (!authLoading && activeClient) fetchLeads();
   }, [authLoading, activeClient, fetchLeads]);
 
-  // Export the currently loaded feed view as CSV (respects active filters).
+  // Export the currently loaded feed view as CSV — one row per INTERACTION
+  // with the person's context carried along (the feed is grouped; flattening
+  // here is deliberate). Respects the active filters, current page.
   const exportCsv = () => {
-    const rows = data?.leads || [];
-    if (!rows.length) return;
+    const groups = data?.leads || [];
+    if (!groups.length) return;
     const esc = (v) => {
       const s = v == null ? "" : String(v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const header = ["type", "time", "name", "phone", "email", "service", "source", "campaign", "result", "duration_sec", "converted", "order_status", "revenue"];
-    const lines = rows.map((l) =>
-      [
-        l.kind,
-        l.kind === "call" ? l.startTime : l.submittedAt,
-        l.callerName || l.name || "",
-        l.direction === "Inbound" ? l.fromNumber : l.toNumber || l.phone || "",
-        l.email || "",
-        l.service || "",
-        l.attributedSource || "",
-        l.utmCampaign || l.matchedClick?.utmCampaign || "",
-        l.kind === "call" ? l.result || "" : FORM_TYPE_LABELS[l.formType] || l.formType || "",
-        l.durationSec ?? "",
-        l.converted ? "yes" : "no",
-        l.orderStatus || "",
-        l.revenueCents != null ? (l.revenueCents / 100).toFixed(2) : "",
-      ].map(esc).join(",")
-    );
+    const header = ["person", "phone", "email", "new_or_returning", "interaction_type", "time", "direction", "result", "duration_sec", "verdict", "ai_score", "source", "campaign", "converted", "order_status", "revenue"];
+    const lines = [];
+    for (const g of groups) {
+      for (const r of g.interactions || []) {
+        lines.push([
+          g.displayName || "",
+          g.displayPhone ? `+${g.displayPhone}` : "",
+          g.displayEmail || "",
+          g.isNew ? "new" : "returning",
+          r.kind,
+          r.time || "",
+          r.direction || "",
+          r.kind === "call" ? (r.missedCall ? "missed" : "answered") : (FORM_TYPE_LABELS[r.formType] || r.formType || ""),
+          r.durationSec ?? "",
+          (r.aiDetails?.verdictOverride || r.aiVerdict || ""),
+          r.aiDetails?.score ?? "",
+          g.displaySource || g.attributedSource || "",
+          g.utmCampaign || "",
+          r.converted ? "yes" : "no",
+          r.orderStatus || "",
+          r.revenueCents != null ? (r.revenueCents / 100).toFixed(2) : "",
+        ].map(esc).join(","));
+      }
+    }
+    if (!lines.length) return;
     const blob = new Blob([[header.join(","), ...lines].join("\n")], { type: "text/csv" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -967,8 +988,17 @@ export default function LeadsPage() {
         );
       }
       fetchLeads();
+      // The heavy tail (attribution, ShopMonkey stitch) often outlives the
+      // response — rows keep landing for a minute after. One delayed pass
+      // picks them up without the user wondering.
+      setTimeout(() => fetchLeads(), 45000);
     } catch (err) {
-      toast.error(err.message || "Sync failed");
+      // The platform cuts long responses at the edge, but the sync itself
+      // keeps running server-side and completes — calls DO arrive. Say so
+      // honestly instead of crying failure, and refresh to prove it.
+      toast.error(`${err.message || "Sync timed out"} — the sync continues in the background; fresh calls appear within a minute`, { duration: 6000 });
+      setTimeout(() => fetchLeads(), 30000);
+      setTimeout(() => fetchLeads(), 75000);
     } finally {
       setSyncing(false);
     }
@@ -1142,11 +1172,14 @@ export default function LeadsPage() {
   const draftSnapshot = { days, customFrom, customTo, type, direction, line, status, flag, source, campaign, keyword, verdict, favOnly };
   const filtersDirty = JSON.stringify(draftSnapshot) !== JSON.stringify(applied);
   const applyFilters = () => { setApplied({ ...draftSnapshot }); setPage(1); };
-  const hasFilters = applied.type !== "all" || applied.direction !== "all" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
+  const hasFilters = applied.type !== "all" || applied.direction !== "all" || applied.line !== "all" || applied.status !== "all" || applied.flag !== "all" || applied.verdict !== "all" || applied.source !== "all" || applied.campaign !== "all" || applied.keyword !== "all" || applied.favOnly || q || Boolean(applied.customFrom && applied.customTo);
   const clearFilters = () => {
     setCampaign("all"); setKeyword("all"); setFavOnly(false);
     setType("all"); setDirection("all"); setLine("all"); setStatus("all"); setFlag("all"); setVerdict("all"); setSource("all");
     setQInput(""); setQ(""); setCustomFrom(""); setCustomTo(""); setPage(1);
+    // Clear is an explicit act, not a draft edit — apply immediately instead
+    // of stranding the user on a second Apply click.
+    setApplied({ ...FILTER_DEFAULTS });
   };
   const onFilter = (setter) => (v) => { setter(v); };
 
@@ -1480,15 +1513,23 @@ const multiCount = (...vals) => vals.reduce((a, v) => a + (v === "all" ? 0 : v.s
         </div>
       </div>
 
-      {/* Funnel strip — full pipeline at a glance */}
+      {/* Funnel strip — new-customer intake pipeline vs in-window results.
+          Intake stages count first-time-ever people only; results stages
+          count everything that closed in the window. */}
       <div className="mb-6 rounded-xl border bg-gradient-to-b from-card to-muted/30 p-5 shadow-sm">
+        <div className="text-center text-[11px] font-medium uppercase tracking-wide text-muted-foreground mb-2">
+          {applied.days === 0 && !(applied.customFrom && applied.customTo)
+            ? "Today's new-customer pipeline"
+            : `New-customer pipeline — ${applied.customFrom && applied.customTo ? "custom range" : `last ${applied.days} days`}`}
+          {summary.returning ? <span className="normal-case font-normal"> · {summary.returning} returning-customer lead{summary.returning > 1 ? "s" : ""} excluded — they're in the activity cards below</span> : null}
+        </div>
         <div className="flex flex-wrap items-center justify-center gap-y-3 text-center">
           {(() => {
             const v = summary.visitors ?? 0;
             const pv = summary.pageviews ?? 0;
             const tc = summary.telClicks ?? 0;
-            const ld = summary.leads ?? 0;
-            const qf = summary.qualifiedLeads ?? 0;
+            const ld = summary.leadsNew ?? 0;
+            const qf = summary.qualifiedNew ?? 0;
             const cv = summary.convertedLeads ?? 0;
             const pct = (a, b) => (b > 0 ? `${Math.round((a / b) * 100)}%` : "—");
             const rc = summary.requestClicks ?? 0;
@@ -1498,9 +1539,9 @@ const multiCount = (...vals) => vals.reduce((a, v) => a + (v === "all" ? 0 : v.s
               { label: "Visitors", value: v, sub: bounce != null ? `${pv} views · ${bounce}% bounce` : `${pv} pageviews` },
               { label: "Call clicks", value: tc, sub: tc > 0 ? `${pct(tc, v)} of visitors · ${spoke} spoke` : `${pct(tc, v)} of visitors` },
               { label: "Book clicks", value: rc, sub: `${pct(rc, v)} of visitors` },
-              { label: "Leads", value: ld, sub: `${pct(ld, v)} of visitors` },
-              { label: "Qualified", value: qf, sub: `${pct(qf, ld)} of leads` },
-              { label: "Converted", value: cv, sub: `${pct(cv, ld)} of leads` },
+              { label: "New leads", value: ld, sub: `${pct(ld, v)} of visitors` },
+              { label: "Qualified", value: qf, sub: `${pct(qf, ld)} of new leads` },
+              { label: "Converted", value: cv, sub: "in window — any customer" },
               { label: "Revenue", value: fmtMoney(summary.collectedCents), sub: `${fmtMoney(summary.pipelineCents)} pipeline` },
             ];
             return stages.map((st, i) => (
@@ -1517,6 +1558,12 @@ const multiCount = (...vals) => vals.reduce((a, v) => a + (v === "all" ? 0 : v.s
         </div>
       </div>
 
+      {summary.truncated ? (
+        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+          This range holds more interactions than one scan can carry — the oldest rows are missing, so long-range totals understate slightly. Narrow the range for exact numbers.
+        </div>
+      ) : null}
+
       {/* Summary cards */}
       {fuOpen ? <FollowupsPanel onClose={() => setFuOpen(false)} query={fuQuery} /> : null}
 
@@ -1526,38 +1573,62 @@ const multiCount = (...vals) => vals.reduce((a, v) => a + (v === "all" ? 0 : v.s
             <div>
               <div className="text-sm font-semibold text-purple-900">✦ AI operations report</div>
               <div className="text-[11px] text-muted-foreground">
-                {report.stats?.totalLeads} leads · {report.stats?.totalInteractions} interactions · {report.stats?.analyzedInteractions} AI-analyzed
+                {report.stats?.people} people · {report.stats?.newLeads} first-time · {report.stats?.analyzedCalls} AI-analyzed
                 {report.stats?.avgScore != null ? ` · avg handling ${report.stats.avgScore}/10` : ""}
                 {report.stats?.converted ? ` · ${report.stats.converted} converted` : ""}
-                {" — scoped to your current filters"}
+                {" — same numbers as the dashboard, by construction"}
               </div>
             </div>
             <button type="button" onClick={() => setReport(null)} className="text-muted-foreground hover:text-foreground text-xs">✕</button>
           </div>
           {report.report.headline ? (
-            <div className="mb-4 rounded-lg bg-purple-100/70 border border-purple-200 px-3 py-2 text-sm font-medium text-purple-950">
+            <div className="mb-3 rounded-lg bg-purple-100/70 border border-purple-200 px-3 py-2 text-sm font-medium text-purple-950">
               {report.report.headline}
             </div>
           ) : null}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            {[
-              ["What went well", report.report.what_went_well, "text-green-800", "bg-green-50 border-green-200"],
-              ["What needs improvement", report.report.what_needs_improvement, "text-red-800", "bg-red-50 border-red-200"],
-              ["Sales team actions", report.report.sales_team_actions, "text-blue-800", "bg-blue-50 border-blue-200"],
-              ["Shop team actions", report.report.shop_team_actions, "text-indigo-800", "bg-indigo-50 border-indigo-200"],
-              ["Marketing team actions", report.report.marketing_team_actions, "text-amber-800", "bg-amber-50 border-amber-200"],
-              ["Notable calls", report.report.notable_calls, "text-slate-800", "bg-slate-50 border-slate-200"],
-            ].map(([title, items, color, box]) =>
-              Array.isArray(items) && items.length ? (
-                <div key={title} className={`rounded-lg border px-3 py-2.5 ${box}`}>
-                  <div className={`font-semibold mb-1.5 ${color}`}>{title}</div>
-                  <ul className="space-y-1 list-disc pl-4 text-foreground/90">
-                    {items.map((it, i) => <li key={i}>{it}</li>)}
-                  </ul>
-                </div>
-              ) : null
-            )}
-          </div>
+          {Array.isArray(report.report.ceo_brief) && report.report.ceo_brief.length ? (
+            <div className="mb-3 rounded-lg border bg-white px-3.5 py-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground mb-1.5">CEO brief — forwardable as-is</div>
+              <ul className="space-y-1 text-sm font-medium">
+                {report.report.ceo_brief.map((l, i) => <li key={i}>• {l}</li>)}
+              </ul>
+            </div>
+          ) : null}
+          {Array.isArray(report.report.conversion_losses) && report.report.conversion_losses.length ? (
+            <div className="mb-3 rounded-lg border border-red-200 bg-red-50/70 px-3.5 py-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-red-800 mb-1.5">Money leaks — new leads that didn't book</div>
+              <ul className="space-y-1.5 text-xs">
+                {report.report.conversion_losses.map((l, i) => (
+                  <li key={i}>
+                    <span className="font-medium">{l.who}</span> — <span className="text-red-900">{l.why}</span>
+                    {l.fix ? <span className="text-muted-foreground"> → {l.fix}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <details className="rounded-lg border bg-white/70 px-3.5 py-2.5">
+            <summary className="text-xs font-medium text-muted-foreground cursor-pointer select-none hover:text-foreground">
+              Detailed breakdown — coaching, wins, marketing, notable calls
+            </summary>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs mt-3">
+              {[
+                ["Staff coaching", report.report.staff_coaching, "text-blue-800", "bg-blue-50 border-blue-200"],
+                ["What went well", report.report.what_went_well, "text-green-800", "bg-green-50 border-green-200"],
+                ["Marketing / line quality", report.report.marketing_notes, "text-amber-800", "bg-amber-50 border-amber-200"],
+                ["Notable calls", report.report.notable_calls, "text-slate-800", "bg-slate-50 border-slate-200"],
+              ].map(([title, items, color, box]) =>
+                Array.isArray(items) && items.length ? (
+                  <div key={title} className={`rounded-lg border px-3 py-2.5 ${box}`}>
+                    <div className={`font-semibold mb-1.5 ${color}`}>{title}</div>
+                    <ul className="space-y-1 list-disc pl-4 text-foreground/90">
+                      {items.map((it, i) => <li key={i}>{it}</li>)}
+                    </ul>
+                  </div>
+                ) : null
+              )}
+            </div>
+          </details>
         </div>
       ) : null}
 
@@ -1762,8 +1833,10 @@ const multiCount = (...vals) => vals.reduce((a, v) => a + (v === "all" ? 0 : v.s
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
                           <div>{fmtDateTime(l.time)}</div>
-                          {l.firstTime && new Date(l.firstTime).getTime() !== new Date(l.time).getTime() && (
-                            <div className="text-xs text-muted-foreground">since {fmtDateTime(l.firstTime)}</div>
+                          {l.isNew ? (
+                            <div className="text-[10px] font-semibold text-blue-700">first-time customer</div>
+                          ) : (
+                            <div className="text-[10px] text-muted-foreground">returning customer</div>
                           )}
                         </TableCell>
                         <TableCell className="text-sm">

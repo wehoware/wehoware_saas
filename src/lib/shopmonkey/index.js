@@ -482,7 +482,7 @@ export async function refreshConvertedRevenue(clientId) {
   // run can never blow the API rate budget. The cap rotates naturally because
   // freshly-updated rows move to the back only when nothing changed.
   const TERMINAL_AGE_MS = 45 * 24 * 60 * 60 * 1000;
-  const REFRESH_CAP = 120;
+  const REFRESH_CAP = 160;
   const cutoff = new Date(Date.now() - TERMINAL_AGE_MS);
 
   const select = {
@@ -494,13 +494,17 @@ export async function refreshConvertedRevenue(clientId) {
     OR: [{ orderPaidAt: null }, { convertedAt: { gte: cutoff } }],
   };
   const [calls, leads] = await Promise.all([
-    prisma.wehowareCallEvent.findMany({ where, orderBy: { convertedAt: "desc" }, take: REFRESH_CAP, select }),
+    prisma.wehowareCallEvent.findMany({ where, orderBy: { convertedAt: "desc" }, take: REFRESH_CAP * 2, select }),
     prisma.wehowareLeadEvent.findMany({ where, orderBy: { convertedAt: "desc" }, take: REFRESH_CAP, select }),
   ]);
 
-  const records = [...calls.map((r) => ({ ...r, model: "call" })), ...leads.map((r) => ({ ...r, model: "lead" }))]
-    .sort((a, b) => new Date(b.convertedAt || 0) - new Date(a.convertedAt || 0))
-    .slice(0, REFRESH_CAP);
+  // Unpaid rows first — that's where money still moves — then recently-paid
+  // for refund/void watch. Within each group, newest first. When volume
+  // someday exceeds the cap, the unpaid majority still always gets through.
+  const all = [...calls.map((r) => ({ ...r, model: "call" })), ...leads.map((r) => ({ ...r, model: "lead" }))];
+  const unpaid = all.filter((r) => !r.orderPaidAt).sort((a, b) => new Date(b.convertedAt || 0) - new Date(a.convertedAt || 0));
+  const paidRecent = all.filter((r) => r.orderPaidAt).sort((a, b) => new Date(b.convertedAt || 0) - new Date(a.convertedAt || 0));
+  const records = [...unpaid, ...paidRecent].slice(0, REFRESH_CAP);
   if (records.length === 0) return { refreshed: 0, updated: 0, note: "nothing non-terminal" };
 
   let refreshed = 0;

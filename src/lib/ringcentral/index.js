@@ -249,15 +249,21 @@ async function syncSource(source) {
   // ShopMonkey stitch: caller phone -> customer -> order -> converted+revenue,
   // then the same for form leads, then a revenue refresh on converted records.
   // All no-op when no ShopMonkey creds are configured for the client.
-  let stitched = null;
-  try {
-    const calls = await stitchCallsToOrders(source.clientId);
-    const leads = await stitchLeadEventsToOrders(source.clientId);
-    const refreshed = await refreshConvertedRevenue(source.clientId);
-    stitched = { calls, leads, refreshed };
-  } catch (err) {
-    console.error(`[ringcentral] shopmonkey stitch failed for ${source.clientId}:`, err.message);
-    stitched = { error: String(err?.message || err).slice(0, 300) };
+  // Each phase isolated: conversion crediting, lead stitching and revenue
+  // refresh must never starve each other — historically one rate-limited
+  // phase killed the rest and revenue went silently stale.
+  const stitched = {};
+  for (const [phase, fn] of [
+    ["calls", stitchCallsToOrders],
+    ["leads", stitchLeadEventsToOrders],
+    ["refreshed", refreshConvertedRevenue],
+  ]) {
+    try {
+      stitched[phase] = await fn(source.clientId);
+    } catch (err) {
+      console.error(`[ringcentral] shopmonkey ${phase} phase failed for ${source.clientId}:`, err.message);
+      stitched[phase] = { error: String(err?.message || err).slice(0, 300) };
+    }
   }
 
   // Speed-to-lead: first outbound call after each form submission.

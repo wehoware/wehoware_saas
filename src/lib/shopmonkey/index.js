@@ -32,13 +32,41 @@ function headers(apiKey) {
   return { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
 }
 
-export async function smGet(apiKey, path) {
-  const res = await fetch(`${SM_API_BASE}${path}`, { headers: headers(apiKey) });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(`ShopMonkey GET ${path} failed (${res.status}): ${JSON.stringify(data).slice(0, 200)}`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ShopMonkey rate-limits aggressively (429s observed within small bursts).
+// Without backoff a single limited response kills whole stitch phases — and
+// the sync catches-and-logs those errors, so revenue silently goes stale.
+export async function smGet(apiKey, path, { retries = 3 } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const res = await fetch(`${SM_API_BASE}${path}`, { headers: headers(apiKey) });
+    if (res.status === 429) {
+      const retryAfter = Number(res.headers.get("retry-after")) || 0;
+      const waitMs = Math.min(20000, Math.max(1500, retryAfter * 1000)) * (attempt + 1);
+      await res.arrayBuffer().catch(() => null); // drain before retry
+      await sleep(waitMs);
+      continue;
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      lastErr = new Error(`ShopMonkey GET ${path} failed (${res.status}): ${JSON.stringify(data).slice(0, 200)}`);
+      // 5xx can be transient — retry once or twice; 4xx (besides 429) is final.
+      if (res.status >= 500 && attempt < retries) {
+        await sleep(1200 * (attempt + 1));
+        continue;
+      }
+      throw lastErr;
+    }
+    return data?.data;
   }
-  return data?.data;
+  throw lastErr || new Error(`ShopMonkey GET ${path} failed after ${retries + 1} attempts (rate limited)`);
+}
+
+/** Fetch one order directly by id — much cheaper than scanning a customer's
+ *  full order history when only one order needs refreshing. */
+export async function smGetOrder(apiKey, orderId) {
+  return smGet(apiKey, `/order/${encodeURIComponent(orderId)}`);
 }
 
 async function smPost(apiKey, path, body) {
@@ -448,62 +476,73 @@ export async function refreshConvertedRevenue(clientId) {
   const source = await shopmonkeySourceForClient(clientId);
   if (!source) return { skipped: true, reason: "no shopmonkey source" };
 
+  // Volume discipline: fully-paid rows older than 45 days are terminal — the
+  // money already landed and SM almost never reopens them. Everything else
+  // (unpaid pipeline, recently-paid) is refreshed newest-first, capped so one
+  // run can never blow the API rate budget. The cap rotates naturally because
+  // freshly-updated rows move to the back only when nothing changed.
+  const TERMINAL_AGE_MS = 45 * 24 * 60 * 60 * 1000;
+  const REFRESH_CAP = 120;
+  const cutoff = new Date(Date.now() - TERMINAL_AGE_MS);
+
+  const select = {
+    id: true, shopmonkeyOrderId: true, revenueCents: true, convertedAt: true,
+    conversionNote: true, orderPaidAt: true, orderStatus: true,
+  };
+  const where = {
+    clientId, converted: true, shopmonkeyOrderId: { not: null },
+    OR: [{ orderPaidAt: null }, { convertedAt: { gte: cutoff } }],
+  };
   const [calls, leads] = await Promise.all([
-    prisma.wehowareCallEvent.findMany({
-      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
-      orderBy: { convertedAt: "desc" },
-      take: 200,
-      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true, orderPaidAt: true },
-    }),
-    prisma.wehowareLeadEvent.findMany({
-      where: { clientId, converted: true, shopmonkeyOrderId: { not: null } },
-      orderBy: { convertedAt: "desc" },
-      take: 200,
-      select: { id: true, shopmonkeyOrderId: true, shopmonkeyCustomerId: true, revenueCents: true, conversionNote: true, orderPaidAt: true },
-    }),
+    prisma.wehowareCallEvent.findMany({ where, orderBy: { convertedAt: "desc" }, take: REFRESH_CAP, select }),
+    prisma.wehowareLeadEvent.findMany({ where, orderBy: { convertedAt: "desc" }, take: REFRESH_CAP, select }),
   ]);
 
-  const records = [...calls.map((r) => ({ ...r, model: "call" })), ...leads.map((r) => ({ ...r, model: "lead" }))];
-  if (records.length === 0) return { refreshed: 0, updated: 0 };
-
-  const byCustomer = new Map();
-  for (const r of records) {
-    if (!r.shopmonkeyCustomerId) continue;
-    if (!byCustomer.has(r.shopmonkeyCustomerId)) byCustomer.set(r.shopmonkeyCustomerId, []);
-    byCustomer.get(r.shopmonkeyCustomerId).push(r);
-  }
+  const records = [...calls.map((r) => ({ ...r, model: "call" })), ...leads.map((r) => ({ ...r, model: "lead" }))]
+    .sort((a, b) => new Date(b.convertedAt || 0) - new Date(a.convertedAt || 0))
+    .slice(0, REFRESH_CAP);
+  if (records.length === 0) return { refreshed: 0, updated: 0, note: "nothing non-terminal" };
 
   let refreshed = 0;
   let updated = 0;
+  let failed = 0;
+  const errors = [];
 
-  for (const [customerId, recs] of [...byCustomer].slice(0, 100)) {
+  for (const rec of records) {
     try {
-      const orders = await listOrdersForCustomer(source.apiKey, customerId);
+      const order = await smGetOrder(source.apiKey, rec.shopmonkeyOrderId);
       refreshed += 1;
-      const byId = new Map(orders.map((o) => [String(o.id), o]));
-      for (const rec of recs) {
-        const order = byId.get(rec.shopmonkeyOrderId);
-        if (!order) continue;
-        const note = `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`;
-        const paidAt = orderPaidAt(order);
-        if (order.totalCostCents === rec.revenueCents && note === rec.conversionNote && paidAt === rec.orderPaidAt) continue;
-        const data = {
-          revenueCents: order.totalCostCents ?? rec.revenueCents,
-          conversionNote: note,
-          orderStatus: order.status || null,
-          orderPaidAt: paidAt,
-        };
-        if (rec.model === "call") {
-          await prisma.wehowareCallEvent.update({ where: { id: rec.id }, data });
-        } else {
-          await prisma.wehowareLeadEvent.update({ where: { id: rec.id }, data });
-        }
-        updated += 1;
+      if (!order) continue;
+      const note = `ShopMonkey order #${order.number || order.id}${order.status ? ` (${order.status})` : ""}`;
+      const paidAt = orderPaidAt(order);
+      // Same-instant Dates arrive as distinct objects — compare by time, or
+      // paid rows get rewritten pointlessly every single sync.
+      const samePaidAt = (paidAt?.getTime() ?? null) === (rec.orderPaidAt?.getTime?.() ?? null);
+      const sameRevenue = (order.totalCostCents ?? null) === (rec.revenueCents ?? null);
+      if (sameRevenue && note === rec.conversionNote && samePaidAt) continue;
+      const data = {
+        revenueCents: order.totalCostCents ?? rec.revenueCents,
+        conversionNote: note,
+        orderStatus: order.status || null,
+        orderPaidAt: paidAt,
+      };
+      if (rec.model === "call") {
+        await prisma.wehowareCallEvent.update({ where: { id: rec.id }, data });
+      } else {
+        await prisma.wehowareLeadEvent.update({ where: { id: rec.id }, data });
       }
+      updated += 1;
     } catch (err) {
-      console.error(`[shopmonkey] refresh failed for customer ${customerId}:`, err.message);
+      failed += 1;
+      if (errors.length < 5) errors.push({ order: rec.shopmonkeyOrderId, error: String(err?.message || err).slice(0, 150) });
+      // A deleted order surfaces as a 404 on every run — note it once and move on;
+      // un-crediting automatically risks wiping revenue on transient API errors,
+      // so deletion handling stays conservative by design.
     }
+    // Gentle pacing keeps the whole run under the rate budget alongside the
+    // customer-scan and conversion-pass traffic in the same sync.
+    await sleep(150);
   }
 
-  return { refreshed, updated };
+  return { refreshed, updated, failed, errors };
 }

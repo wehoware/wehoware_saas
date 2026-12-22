@@ -63,17 +63,47 @@ export const POST = withAuth(async (request) => {
       }
     }
 
+    // Step 1b: token upgrade — whatever was pasted (short-lived user token,
+    // long-lived user token, page token, or system-user token), end with the
+    // best possible credential:
+    //   1. user tokens are exchanged for a long-lived (60-day) user token
+    //   2. the page-specific token is then derived via /me/accounts — page
+    //      tokens from long-lived user tokens effectively never expire
+    // Falls back to the pasted token if any step fails (e.g. system-user
+    // tokens need no exchange and already never expire).
+    let workingToken = accessToken;
+    const appId = process.env.FACEBOOK_APP_ID;
+    const appSecret = process.env.FACEBOOK_APP_SECRET;
+    if (appId && appSecret) {
+      try {
+        const exch = await fetch(
+          `${GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${encodeURIComponent(appId)}&client_secret=${encodeURIComponent(appSecret)}&fb_exchange_token=${encodeURIComponent(accessToken)}`
+        );
+        const exchData = await exch.json().catch(() => null);
+        if (exch.ok && exchData?.access_token) workingToken = exchData.access_token;
+      } catch { /* fall through — pasted token still gets validated below */ }
+    }
+
+    // Derive the page-specific token — the crown jewel of the whole flow.
+    let pageToken = null;
+    try {
+      const accounts = await graphGet("/me/accounts?fields=id,name,access_token&limit=100", workingToken);
+      const match = (accounts.data?.data || []).find((p) => String(p.id) === String(pageId));
+      if (match?.access_token) pageToken = match.access_token;
+    } catch { /* fall through */ }
+    const effectiveToken = pageToken || workingToken;
+
     // Step 2: validate the token can actually read this page.
-    const pageCheck = await graphGet(`/${pageId}?fields=id,name`, accessToken);
+    const pageCheck = await graphGet(`/${pageId}?fields=id,name`, effectiveToken);
     if (!pageCheck.ok) {
       return NextResponse.json({
-        error: `Token cannot read page ${pageId}: ${pageCheck.data?.error?.message?.slice(0, 160) || "permission denied"}. Check the page id and that the system user is assigned to the page.`,
+        error: `Token cannot read page ${pageId}: ${pageCheck.data?.error?.message?.slice(0, 160) || "permission denied"}. Check the page id and that the token's user has access to the page.`,
       }, { status: 400 });
     }
     const pageName = pageCheck.data?.name || "Facebook Page";
 
     // Step 3: validate leads access — the whole point of the connection.
-    const leadsCheck = await graphGet(`/${pageId}/leadgen_forms?limit=1`, accessToken);
+    const leadsCheck = await graphGet(`/${pageId}/leadgen_forms?limit=1`, effectiveToken);
     const leadsAccess = leadsCheck.ok;
     const leadsError = leadsCheck.data?.error?.message?.slice(0, 160) || null;
 
@@ -83,17 +113,19 @@ export const POST = withAuth(async (request) => {
 
     const profileData = {
       pageId,
-      pageAccessToken: accessToken,
+      pageAccessToken: effectiveToken,
       manuallyConnected: true,
+      derivedPageToken: Boolean(pageToken),
       leadsAccess,
+      derivedPageToken: Boolean(pageToken),
     };
     await prisma.wehowareSocialAccount.upsert({
       where: { clientId_platformId_accountId: { clientId, platformId: platform.id, accountId: pageId } },
       update: {
         accountName: pageName,
         accountHandle: pageId,
-        accessToken,
-        tokenExpiresAt: null, // system-user tokens never expire; unknown for others — refresh cron handles those
+        accessToken: effectiveToken,
+        tokenExpiresAt: null, // page tokens derived from long-lived user tokens (and system-user tokens) do not expire
         profileData,
         status: "Active",
         lastSyncedAt: new Date(),
@@ -106,7 +138,7 @@ export const POST = withAuth(async (request) => {
         accountName: pageName,
         accountHandle: pageId,
         accountId: pageId,
-        accessToken,
+        accessToken: effectiveToken,
         tokenExpiresAt: null,
         profileData,
         status: "Active",
@@ -124,7 +156,7 @@ export const POST = withAuth(async (request) => {
       const res = await fetch(`${GRAPH}/${pageId}/subscribed_apps`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ subscribed_fields: "leadgen", access_token: accessToken }).toString(),
+        body: new URLSearchParams({ subscribed_fields: "leadgen", access_token: effectiveToken }).toString(),
       });
       const data = await res.json().catch(() => null);
       webhookSubscribed = res.ok && data?.success !== false;
@@ -146,6 +178,7 @@ export const POST = withAuth(async (request) => {
       ok: true,
       page: { id: pageId, name: pageName },
       leadsAccess,
+      derivedPageToken: Boolean(pageToken),
       leadsWarning: leadsAccess ? null : `Token connected but CANNOT read leads yet: ${leadsError}. The token needs the leads_retrieval permission.`,
       webhookSubscribed,
       webhookError,

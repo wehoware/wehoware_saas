@@ -65,7 +65,24 @@ async function exchangeFacebookToken(code, redirectUri) {
     const body = await res.text().catch(() => "");
     throw new Error(`Facebook token exchange failed: ${res.status} ${body}`);
   }
-  return res.json();
+  const shortData = await res.json();
+
+  // Upgrade to a long-lived (60-day) user token. Page tokens derived from a
+  // long-lived user token effectively do not expire — critical for the
+  // lead-ads sync, which must keep reading leads without user re-auth.
+  try {
+    const llUrl = new URL("https://graph.facebook.com/v18.0/oauth/access_token");
+    llUrl.searchParams.set("grant_type", "fb_exchange_token");
+    llUrl.searchParams.set("client_id", appId || "");
+    llUrl.searchParams.set("client_secret", appSecret || "");
+    llUrl.searchParams.set("fb_exchange_token", shortData.access_token);
+    const llRes = await fetch(llUrl.toString());
+    if (llRes.ok) {
+      const llData = await llRes.json();
+      if (llData.access_token) return { ...shortData, ...llData };
+    }
+  } catch { /* fall through to short-lived token — refresh cron can still upgrade */ }
+  return shortData;
 }
 
 /**

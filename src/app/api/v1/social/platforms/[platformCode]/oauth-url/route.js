@@ -86,7 +86,12 @@ export const GET = withAuth(async (request, { params }) => {
     authUrl.searchParams.set("client_id", appClientId);
     authUrl.searchParams.set("redirect_uri", redirectUri);
     authUrl.searchParams.set("response_type", "code");
-    authUrl.searchParams.set("scope", oauthConfig.scopes.join(" "));
+    // leads_retrieval is required for the Meta lead-ads sync — appended for
+    // Facebook regardless of the stored config so existing connections
+    // re-authing pick it up automatically.
+    const scopes = new Set(oauthConfig.scopes || []);
+    if (platform.platformCode === "facebook") scopes.add("leads_retrieval");
+    authUrl.searchParams.set("scope", [...scopes].join(" "));
     authUrl.searchParams.set("state", state);
 
     return NextResponse.json({ authUrl: authUrl.toString(), redirectUri, platform: platform.name });

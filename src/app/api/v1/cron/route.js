@@ -24,6 +24,7 @@ import {
   socialInboxSyncJob,
 } from "@/lib/cron-jobs/social-media";
 import { runRingCentralCallSync } from "@/lib/ringcentral";
+import { syncAllMetaLeads } from "@/lib/meta-leads";
 import { runSeoAgentDispatcher } from "@/lib/seo-agent/dispatcher";
 import { syncGoogleCallTruth, syncAdsCampaigns } from "@/lib/google-ads";
 import { runSeoAutoApplyDispatcher } from "@/lib/seo-agent/apply-suggestions";
@@ -41,6 +42,7 @@ const JOB_HANDLERS = {
   recover_stuck_publishing: recoverStuckPublishing,
   social_inbox_sync: socialInboxSyncJob,
   ringcentral_call_sync: runRingCentralCallSync,
+  meta_lead_sync: syncAllMetaLeads,
   seo_agent_dispatch: runSeoAgentDispatcher,
   seo_auto_apply: runSeoAutoApplyDispatcher,
   google_call_truth_sync: async () => {

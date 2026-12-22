@@ -23,6 +23,7 @@ import { prisma } from "@/lib/prisma";
 import { correlateCalls } from "@/lib/call-tracking/correlate";
 import { matchCallbackTimes } from "@/lib/call-tracking/callbacks";
 import { stitchCallsToOrders, stitchLeadEventsToOrders, refreshConvertedRevenue } from "@/lib/shopmonkey";
+import { syncMetaLeadsForClient } from "@/lib/meta-leads";
 import { analyzeCallRecordings } from "@/lib/call-analysis";
 import { getClientNotifyUsers } from "@/lib/appointment-notifications";
 import { isRegisteredLineCall } from "@/lib/call-tracking/lines";
@@ -266,6 +267,17 @@ async function syncSource(source) {
     }
   }
 
+  // Meta lead-ads ingestion rides the same 15-minute cadence — instant forms
+  // filled inside Facebook/Instagram land in the same pipeline as website
+  // forms, with no scheduler changes needed. No-op until a page is connected.
+  let metaLeads = null;
+  try {
+    metaLeads = await syncMetaLeadsForClient(source.clientId);
+  } catch (err) {
+    console.error(`[ringcentral] meta lead sync failed for ${source.clientId}:`, err.message);
+    metaLeads = { error: String(err?.message || err).slice(0, 300) };
+  }
+
   // Speed-to-lead: first outbound call after each form submission.
   let callbacks = null;
   try {
@@ -323,7 +335,7 @@ async function syncSource(source) {
     });
   }
 
-  return { fetched: records.length, upserted, skippedForeignLine, skippedDupeSession, correlated, stitched, callbacks, notified, aiAnalysis };
+  return { fetched: records.length, upserted, skippedForeignLine, skippedDupeSession, correlated, stitched, metaLeads, callbacks, notified, aiAnalysis };
 }
 
 async function readConfig(integrationId) {

@@ -19,6 +19,17 @@
  * scope list must include leads_retrieval (added in the oauth-url route).
  */
 import { prisma } from "@/lib/prisma";
+import { sendEmail } from "@/lib/email/ses";
+import { createHmac } from "node:crypto";
+
+/** Deterministic webhook verify token — same value on every deploy, derived
+ *  from NEXTAUTH_SECRET so no extra env var is needed. */
+export function metaWebhookVerifyToken() {
+  return createHmac("sha256", process.env.NEXTAUTH_SECRET || "wehoware")
+    .update("meta-webhook-verify")
+    .digest("hex")
+    .slice(0, 48);
+}
 
 const GRAPH = "https://graph.facebook.com/v18.0";
 const WINDOW_OVERLAP_SEC = 2 * 60 * 60; // re-scan 2h behind the watermark — dedupe makes overlap safe
@@ -110,6 +121,97 @@ async function existingMetaLeadIds(clientId) {
   return ids;
 }
 
+
+/** Per-client notification recipient for instant lead alerts. */
+async function notifyEmailFor(clientId) {
+  const row = await prisma.wehowareSetting.findUnique({
+    where: { clientId_settingKey: { clientId, settingKey: "meta_lead_notify_email" } },
+  }).catch(() => null);
+  return row?.settingValue || null;
+}
+
+/** Instant lead alert to the shop — fires for every genuinely new lead,
+ *  from either the webhook (seconds) or the polling sync (backstop). */
+async function notifyNewLead(clientId, leadRow) {
+  const to = await notifyEmailFor(clientId);
+  if (!to) return { skipped: true, reason: "no notify email configured" };
+  try {
+    return await sendEmail({
+      clientId,
+      to,
+      template: "meta.new_lead",
+      context: {
+        name: leadRow.name || "",
+        phone: leadRow.phone || "",
+        email: leadRow.email || "",
+        service: leadRow.service || "",
+        message: leadRow.message || "",
+        campaign: leadRow.utmCampaign || "",
+        submitted_at: leadRow.submittedAt?.toISOString?.() || "",
+        dashboard_url: "https://www.app.wehoware.ca/admin/calls",
+      },
+    });
+  } catch (err) {
+    console.error(`[meta-leads] notify email failed for ${clientId}:`, err.message);
+    return { error: String(err?.message || err).slice(0, 200) };
+  }
+}
+
+/**
+ * Shared ingestion for one Meta lead — used by BOTH the realtime webhook
+ * and the polling sync. Dedupe by meta lead id makes the two paths safe to
+ * run together: whichever arrives first wins, the other no-ops.
+ * Returns { inserted: bool, id?, reason? }.
+ */
+export async function ingestMetaLead(clientId, lead, { formId = null, formName = null, pageId = null } = {}) {
+  const leadId = String(lead.id);
+  // Scan-based dedupe — MySQL JSON-path equality is unreliable across Prisma
+  // versions, while meta lead volume is tiny (a few/day), so scanning recent
+  // rows in JS is both correct and cheap.
+  const recent = await prisma.wehowareLeadEvent.findMany({
+    where: { clientId, formType: "meta_lead_ad", submittedAt: { gte: new Date(Date.now() - 60 * 864e5) } },
+    select: { id: true, rawPayload: true },
+    take: 2000,
+  });
+  const dupe = recent.find((r) => String(r.rawPayload?.metaLeadId) === leadId);
+  if (dupe) return { inserted: false, reason: "duplicate", id: dupe.id };
+
+  const mapped = mapLeadFields(lead.field_data);
+  if (!mapped.phone && !mapped.email) return { inserted: false, reason: "no contact identity" };
+
+  const custom = mapped.custom;
+  const row = await prisma.wehowareLeadEvent.create({
+    data: {
+      clientId,
+      submittedAt: new Date(lead.created_time),
+      formType: "meta_lead_ad",
+      name: mapped.name,
+      email: mapped.email?.toLowerCase() || null,
+      phone: mapped.phone,
+      service: guessService(custom),
+      message: buildMessage(custom),
+      attributedSource: lead.is_organic ? "meta_organic" : "meta_ads",
+      utmSource: lead.platform === "instagram" ? "instagram" : "facebook",
+      utmMedium: lead.is_organic ? "organic" : "paid",
+      utmCampaign: lead.campaign_name || null,
+      utmContent: lead.ad_name || null,
+      rawPayload: {
+        metaLeadId: leadId,
+        formId: formId || null,
+        formName: formName || null,
+        pageId: pageId || null,
+        adId: lead.ad_id || null,
+        adgroupId: lead.adgroup_id || null,
+        adgroupName: lead.adgroup_name || null,
+        platform: lead.platform || null,
+        fieldData: lead.field_data || [],
+      },
+    },
+  });
+  const notified = await notifyNewLead(clientId, row);
+  return { inserted: true, id: row.id, notified: !notified?.error && !notified?.skipped };
+}
+
 export async function syncMetaLeadsForClient(clientId) {
   // Active Facebook connections for this client — each carries a page token.
   const fbPlatform = await prisma.wehowareSocialPlatform.findFirst({ where: { platformCode: "facebook" } });
@@ -166,41 +268,14 @@ export async function syncMetaLeadsForClient(clientId) {
         if (createdSec > newest) newest = createdSec;
         if (seen.has(String(lead.id))) { dupes += 1; continue; }
 
-        const mapped = mapLeadFields(lead.field_data);
-        if (!mapped.phone && !mapped.email) { dupes += 0; continue; } // no identity — can't group or stitch
-
-        const custom = mapped.custom;
         try {
-          await prisma.wehowareLeadEvent.create({
-            data: {
-              clientId,
-              submittedAt: new Date(lead.created_time),
-              formType: "meta_lead_ad",
-              name: mapped.name,
-              email: mapped.email?.toLowerCase() || null,
-              phone: mapped.phone,
-              service: guessService(custom),
-              message: buildMessage(custom),
-              attributedSource: lead.is_organic ? "meta_organic" : "meta_ads",
-              utmSource: lead.platform === "instagram" ? "instagram" : "facebook",
-              utmMedium: lead.is_organic ? "organic" : "paid",
-              utmCampaign: lead.campaign_name || null,
-              utmContent: lead.ad_name || null,
-              rawPayload: {
-                metaLeadId: String(lead.id),
-                formId: form.id,
-                formName: form.name || null,
-                pageId: page.pageId,
-                adId: lead.ad_id || null,
-                adgroupId: lead.adgroup_id || null,
-                adgroupName: lead.adgroup_name || null,
-                platform: lead.platform || null,
-                fieldData: lead.field_data || [],
-              },
-            },
-          });
-          seen.add(String(lead.id));
-          inserted += 1;
+          const result = await ingestMetaLead(clientId, lead, { formId: form.id, formName: form.name || null, pageId: page.pageId });
+          if (result.inserted) {
+            seen.add(String(lead.id));
+            inserted += 1;
+          } else if (result.reason !== "duplicate") {
+            dupes += result.reason === "no contact identity" ? 0 : 1;
+          }
         } catch (err) {
           errors.push({ lead: lead.id, error: String(err?.message || err).slice(0, 150) });
         }

@@ -331,6 +331,50 @@ const TEMPLATES = {
     if (dashboard_url) lines.push("", `Dashboard: ${dashboard_url}`);
     return { subject, html, text: lines.join("\n") };
   },
+  "meta.new_lead": (ctx) => {
+    const { name, phone, email, service, message, campaign, submitted_at, dashboard_url } = ctx;
+    const esc = escapeHtml;
+    const displayName = name || phone || email || "A new lead";
+    const subject = `New Meta lead: ${String(displayName).slice(0, 60)}${service ? ` — ${String(service).slice(0, 40)}` : ""}`;
+    const row = (label, value, link) => value ? `
+        <tr>
+          <td style="padding:8px 12px;color:#6b7280;font-size:13px;width:90px;vertical-align:top;">${esc(label)}</td>
+          <td style="padding:8px 12px;font-size:14px;font-weight:600;">${link ? `<a href="${esc(link)}" style="color:#111;">${esc(value)}</a>` : esc(value)}</td>
+        </tr>` : "";
+    const telLink = phone ? `tel:${String(phone).replace(/[^+0-9]/g, "")}` : null;
+    const mailLink = email ? `mailto:${email}` : null;
+    const when = submitted_at ? new Date(submitted_at).toLocaleString("en-CA", { timeZone: "America/Toronto", dateStyle: "medium", timeStyle: "short" }) : "";
+    const bodyHtml = `
+        <div style="background:#dcfce7;border:1px solid #86efac;border-radius:6px;padding:10px 14px;margin-bottom:14px;">
+          <strong>New lead just filled your Facebook/Instagram form</strong>${when ? ` — ${esc(when)}` : ""}
+        </div>
+        <table style="width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e7eb;border-radius:8px;">
+          ${row("Name", name)}
+          ${row("Phone", phone, telLink)}
+          ${row("Email", email, mailLink)}
+          ${row("Service", service)}
+          ${row("Campaign", campaign)}
+        </table>
+        ${message ? `<div style="margin-top:12px;padding:12px;background:#f9fafb;border-radius:6px;font-size:13px;white-space:pre-line;">${esc(message)}</div>` : ""}
+        ${telLink ? `<p style="margin-top:16px;"><a href="${esc(telLink)}" style="background:#16a34a;color:#fff;padding:12px 22px;border-radius:6px;text-decoration:none;display:inline-block;font-weight:700;">Call ${esc(phone)} now</a></p>` : ""}
+        <p style="color:#6b7280;font-size:12px;margin-top:14px;">Speed matters — leads called within 5 minutes are far more likely to book.${dashboard_url ? ` <a href="${esc(dashboard_url)}">View in dashboard</a>` : ""}</p>
+    `;
+    const html = shell({
+      title: subject,
+      bodyHtml,
+      footer: "Instant lead alert from WeHowAre — powered by your Meta ads direct integration.",
+    });
+    const lines = [`New Meta lead${when ? ` — ${when}` : ""}`, ""];
+    if (name) lines.push(`Name: ${name}`);
+    if (phone) lines.push(`Phone: ${phone}`);
+    if (email) lines.push(`Email: ${email}`);
+    if (service) lines.push(`Service: ${service}`);
+    if (campaign) lines.push(`Campaign: ${campaign}`);
+    if (message) lines.push("", message);
+    if (phone) lines.push("", `Call now: ${phone}`);
+    if (dashboard_url) lines.push(`Dashboard: ${dashboard_url}`);
+    return { subject, html, text: lines.join("\n") };
+  },
 };
 
 export function listTemplates() {

@@ -1,155 +1,126 @@
 /**
- * Meta Webhook — Facebook Messenger + Instagram DM real-time events.
+ * GET/POST /api/webhooks/meta
  *
- *   GET  /api/webhooks/meta  — hub.challenge verification (subscribe handshake)
- *   POST /api/webhooks/meta  — event delivery
+ * Meta (Facebook/Instagram) webhook receiver — the DIRECT integration for
+ * lead ads. Meta pushes a leadgen event here within seconds of an instant
+ * form submission; we fetch the lead content from the Graph API (the event
+ * itself carries only ids), ingest it into the calls pipeline, and fire the
+ * instant notification email. No middleware, no polling delay.
  *
- * Payloads carry sender/recipient/message ids but no conversation thread id,
- * so instead of re-ingesting here we use the event as a real-time trigger for
- * syncInboxForAccount() — cheap now that unchanged threads are skipped.
+ * VERIFICATION (GET): Meta sends hub.mode/hub.verify_token/hub.challenge
+ * when the callback URL is configured in the app dashboard. The verify
+ * token is derived deterministically from NEXTAUTH_SECRET — no new env var
+ * is required; the value to paste into the Meta dashboard is printed by
+ * the manual-connect endpoint response (and computable offline).
  *
- * Security:
- *   GET  — verified against META_WEBHOOK_VERIFY_TOKEN
- *   POST — X-Hub-Signature-256 (HMAC-SHA256 of raw body) verified against the
- *          Meta app secret(s). Both Messenger and Instagram webhooks are
- *          signed by the same owning Meta app.
- *
- * Env:  META_WEBHOOK_VERIFY_TOKEN  — any random string you choose
- *       FACEBOOK_APP_SECRET / INSTAGRAM_APP_SECRET — used for signature check
+ * SECURITY (POST): X-Hub-Signature-256 is validated when FACEBOOK_APP_SECRET
+ * is configured. Regardless of signature, payload ids are never trusted —
+ * the lead is always re-fetched from the Graph API with the page's own
+ * token, so a forged POST with an invented leadgen id yields nothing.
  */
-import { NextResponse, after } from "next/server";
+import { NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { prisma } from "@/lib/prisma";
-import { syncInboxForAccount } from "@/lib/social-inbox-sync.js";
+import { ingestMetaLead, metaWebhookVerifyToken } from "@/lib/meta-leads";
 
-const SUPPORTED_OBJECTS = new Set(["page", "instagram"]);
-// Small delay lets Meta commit the message write before we pull it back.
-const SYNC_DELAY_MS = 1500;
+const GRAPH = "https://graph.facebook.com/v18.0";
 
-// ── Per-account sync coalescing ──────────────────────────────────────────────
-// A burst of webhook events (typing, reactions, rapid messages) must not fan
-// out into parallel pulls — one in flight per account, one queued behind it.
-const inflight = new Set();
-const pending = new Set();
-
-function triggerSync(accountId) {
-  if (inflight.has(accountId)) {
-    pending.add(accountId);
-    return;
-  }
-  inflight.add(accountId);
-  (async () => {
-    try {
-      await new Promise((r) => setTimeout(r, SYNC_DELAY_MS));
-      const account = await prisma.wehowareSocialAccount.findUnique({
-        where: { id: accountId },
-        include: { platform: true },
-      });
-      if (account?.status === "Active") {
-        const res = await syncInboxForAccount(account, { force: true });
-        if (res.skipped !== "rate_limited") {
-          console.log(
-            `[meta-webhook] synced account ${accountId}: ${res.conversationsSynced} convs, ${res.messagesSynced} msgs`
-          );
-        }
-      }
-    } catch (err) {
-      console.error(`[meta-webhook] sync failed for account ${accountId}:`, err.message);
-    } finally {
-      inflight.delete(accountId);
-      if (pending.delete(accountId)) triggerSync(accountId);
-    }
-  })();
-}
-
-// ── Signature verification ───────────────────────────────────────────────────
-function verifySignature(rawBody, header) {
-  if (!header?.startsWith("sha256=")) return false;
-  const received = header.slice(7);
-  const secrets = [process.env.FACEBOOK_APP_SECRET, process.env.INSTAGRAM_APP_SECRET].filter(Boolean);
-  for (const secret of secrets) {
-    const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
-    try {
-      if (timingSafeEqual(Buffer.from(received, "utf8"), Buffer.from(expected, "utf8"))) return true;
-    } catch { /* length mismatch — try next secret */ }
-  }
-  return false;
-}
-
-/**
- * Find which connected account an entry belongs to.
- * Messenger: entry.id is the Page ID. Instagram: entry.id may be the node id
- * or the IGSID depending on API version — match all stored id forms.
- */
-async function resolveAccount(entryId, platformCode) {
-  const accounts = await prisma.wehowareSocialAccount.findMany({
-    where: { platform: { platformCode }, status: "Active" },
-    include: { platform: true },
-  });
-  return (
-    accounts.find(
-      (a) =>
-        a.accountId === entryId ||
-        a.profileData?.pageId === entryId ||
-        a.profileData?.igUserId === entryId ||
-        a.profileData?.igsid === entryId
-    ) || null
-  );
-}
-
-// ── GET: subscription verification handshake ────────────────────────────────
 export async function GET(request) {
-  const { searchParams } = new URL(request.url);
-  const mode = searchParams.get("hub.mode");
-  const token = searchParams.get("hub.verify_token");
-  const challenge = searchParams.get("hub.challenge");
-
-  if (mode === "subscribe" && token && token === process.env.META_WEBHOOK_VERIFY_TOKEN) {
-    return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
+  const sp = new URL(request.url).searchParams;
+  const mode = sp.get("hub.mode");
+  const token = sp.get("hub.verify_token");
+  const challenge = sp.get("hub.challenge");
+  if (mode === "subscribe" && token === metaWebhookVerifyToken() && challenge) {
+    return new NextResponse(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
   }
   return NextResponse.json({ error: "Verification failed" }, { status: 403 });
 }
 
-// ── POST: event delivery ────────────────────────────────────────────────────
-export async function POST(request) {
-  const rawBody = await request.text();
+function validSignature(rawBody, header) {
+  const secret = process.env.FACEBOOK_APP_SECRET;
+  if (!secret) return null; // secret unknown — fall back to fetch-validation only
+  if (!header || !header.startsWith("sha256=")) return false;
+  const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
+  const given = header.slice(7);
+  try {
+    return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(given, "hex"));
+  } catch {
+    return false;
+  }
+}
 
-  const signature = request.headers.get("x-hub-signature-256");
-  if (!verifySignature(rawBody, signature)) {
+/** Locate the client + page token owning a given Meta page id. */
+async function findPageOwner(pageId) {
+  const fbPlatform = await prisma.wehowareSocialPlatform.findFirst({ where: { platformCode: "facebook" } });
+  if (!fbPlatform) return null;
+  const accounts = await prisma.wehowareSocialAccount.findMany({
+    where: { platformId: fbPlatform.id, status: "Active" },
+    select: { clientId: true, accountName: true, profileData: true },
+  });
+  for (const a of accounts) {
+    if (String(a.profileData?.pageId) === String(pageId) && a.profileData?.pageAccessToken) {
+      return { clientId: a.clientId, pageToken: a.profileData.pageAccessToken, pageName: a.accountName };
+    }
+  }
+  return null;
+}
+
+async function fetchLead(leadgenId, pageToken) {
+  const res = await fetch(
+    `${GRAPH}/${leadgenId}?fields=id,created_time,field_data,ad_id,adgroup_id,campaign_id,ad_name,adgroup_name,campaign_name,platform,is_organic,form_id&access_token=${encodeURIComponent(pageToken)}`
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(`lead fetch failed: ${data?.error?.message?.slice(0, 140) || res.status}`);
+  }
+  return data;
+}
+
+export async function POST(request) {
+  const raw = await request.text();
+  const sig = validSignature(raw, request.headers.get("x-hub-signature-256"));
+  if (sig === false) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
   let body;
   try {
-    body = JSON.parse(rawBody);
+    body = JSON.parse(raw);
   } catch {
-    return NextResponse.json({ error: "Malformed JSON" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const object = body?.object;
-  if (!SUPPORTED_OBJECTS.has(object)) {
-    // Meta sends other objects (e.g. "user") to the same callback — ack them.
-    return NextResponse.json({ received: true });
+  const results = [];
+  const entries = Array.isArray(body?.entry) ? body.entry : [];
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      if (change?.field !== "leadgen") continue;
+      const v = change.value || {};
+      const leadgenId = v.leadgen_id;
+      const pageId = v.page_id || entry.id;
+      if (!leadgenId || !pageId) continue;
+
+      try {
+        const owner = await findPageOwner(pageId);
+        if (!owner) {
+          results.push({ leadgenId, status: "no connected page owner" });
+          continue;
+        }
+        const lead = await fetchLead(leadgenId, owner.pageToken);
+        const outcome = await ingestMetaLead(owner.clientId, lead, {
+          formId: lead.form_id || v.form_id || null,
+          pageId,
+        });
+        results.push({ leadgenId, ...outcome });
+      } catch (err) {
+        console.error(`[meta webhook] leadgen ${leadgenId} failed:`, err.message);
+        results.push({ leadgenId, error: String(err?.message || err).slice(0, 160) });
+      }
+    }
   }
 
-  const platformCode = object === "page" ? "facebook" : "instagram";
-  const accountIds = new Set();
-
-  for (const entry of body.entry || []) {
-    // messaging[] = live thread events; standby[] is channel handover — skip it.
-    const hasActivity = (entry.messaging || []).some(
-      (e) => e.message || e.postback || e.reaction || e.read
-    );
-    if (!hasActivity) continue;
-    const account = await resolveAccount(entry.id, platformCode);
-    if (account) accountIds.add(account.id);
-  }
-
-  // Defer the pull until after Meta has our 200 — required ack within seconds.
-  const ids = [...accountIds];
-  if (ids.length) {
-    after(() => ids.forEach((id) => triggerSync(id)));
-  }
-
-  return NextResponse.json({ received: true });
+  // Always 200 for parseable payloads — Meta retries non-200s aggressively,
+  // and ingest dedupe makes any genuine redelivery harmless.
+  return NextResponse.json({ ok: true, processed: results.length, results });
 }

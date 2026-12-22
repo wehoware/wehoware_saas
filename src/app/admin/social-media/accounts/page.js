@@ -34,6 +34,12 @@ export default function SocialAccountsPage() {
   const [connecting, setConnecting] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [syncing, setSyncing] = useState(null);
+  const [mcOpen, setMcOpen] = useState(false);
+  const [mcToken, setMcToken] = useState("");
+  const [mcPageId, setMcPageId] = useState("");
+  const [mcEmail, setMcEmail] = useState("");
+  const [mcBusy, setMcBusy] = useState(false);
+  const [mcResult, setMcResult] = useState(null);
 
   // Handle OAuth success/error from URL params
   useEffect(() => {
@@ -133,6 +139,41 @@ export default function SocialAccountsPage() {
     }
   }
 
+  async function manualConnectFacebook() {
+    if (!mcToken.trim()) {
+      toast.error("Paste the access token first");
+      return;
+    }
+    setMcBusy(true);
+    setMcResult(null);
+    try {
+      const res = await fetch("/api/v1/social/platforms/facebook/manual-connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accessToken: mcToken.trim(), pageId: mcPageId.trim() || undefined, notifyEmail: mcEmail.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.needsPageChoice && Array.isArray(data.pages)) {
+          setMcResult({ error: `${data.error} Pages: ${data.pages.map((p) => `${p.name} (${p.id})`).join(", ")}` });
+        } else {
+          setMcResult({ error: data.error || "Connection failed" });
+        }
+        return;
+      }
+      setMcResult(data);
+      if (data.ok) {
+        toast.success(`Connected: ${data.page?.name || "Facebook page"}`);
+        setMcToken("");
+        loadData();
+      }
+    } catch {
+      setMcResult({ error: "Network error — please try again" });
+    } finally {
+      setMcBusy(false);
+    }
+  }
+
   return (
     <>
       <div className="space-y-6">
@@ -185,6 +226,79 @@ export default function SocialAccountsPage() {
             })}
           </div>
         </div>
+
+        {/* Direct Facebook connect — lead-ads integration path that bypasses OAuth */}
+        <Card className="border-blue-200 bg-blue-50/30">
+          <CardContent className="pt-4 pb-4">
+            <button type="button" className="flex items-center justify-between w-full text-left" onClick={() => setMcOpen((v) => !v)}>
+              <div>
+                <h2 className="text-sm font-semibold">Connect Facebook directly — Meta lead ads</h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Paste a system-user access token to enable real-time lead sync + instant email alerts. Use this if the Connect button fails.
+                </p>
+              </div>
+              <span className="text-xs text-blue-700 font-medium ml-4 shrink-0">{mcOpen ? "Hide" : "Set up"}</span>
+            </button>
+            {mcOpen && (
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground">Access token (system user — never expires)</label>
+                  <textarea
+                    className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-xs font-mono min-h-[68px]"
+                    placeholder="Paste the token generated in Meta Business Settings → System Users"
+                    value={mcToken}
+                    onChange={(e) => setMcToken(e.target.value)}
+                  />
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground">Page ID (optional — auto-detected if blank)</label>
+                    <input
+                      className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
+                      placeholder="e.g. 123456789012345"
+                      value={mcPageId}
+                      onChange={(e) => setMcPageId(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground">Lead alert email</label>
+                    <input
+                      className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-xs"
+                      placeholder="info@rapidfixauto.ca"
+                      value={mcEmail}
+                      onChange={(e) => setMcEmail(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <Button size="sm" disabled={mcBusy} onClick={manualConnectFacebook}>
+                    {mcBusy ? "Validating..." : "Validate & connect"}
+                  </Button>
+                  <span className="text-xs text-muted-foreground">Token is validated against Meta before storing — nothing is saved if it can't read leads.</span>
+                </div>
+                {mcResult?.error && (
+                  <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{mcResult.error}</div>
+                )}
+                {mcResult?.ok && (
+                  <div className="rounded-md border border-green-200 bg-green-50 px-3 py-3 text-xs space-y-2">
+                    <div className="font-semibold text-green-900">
+                      Connected: {mcResult.page?.name} {mcResult.webhookSubscribed ? "— webhook subscribed" : ""}
+                    </div>
+                    {mcResult.leadsWarning && <div className="text-amber-800">{mcResult.leadsWarning}</div>}
+                    {mcResult.webhookSetup && (
+                      <div className="pt-1 space-y-1">
+                        <div className="font-medium text-green-900">One-time Meta app setup — paste these in the app dashboard (Webhooks → Page):</div>
+                        <div className="font-mono break-all">Callback URL: {mcResult.webhookSetup.callbackUrl}</div>
+                        <div className="font-mono break-all select-all">Verify token: {mcResult.webhookSetup.verifyToken}</div>
+                        <div>Subscribe field: <span className="font-mono">{mcResult.webhookSetup.subscribeField}</span></div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Connected Accounts List */}
         <div>

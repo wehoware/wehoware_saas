@@ -90,7 +90,13 @@ export const GET = withAuth(async (request, { params }) => {
     // Facebook regardless of the stored config so existing connections
     // re-authing pick it up automatically.
     const scopes = new Set(oauthConfig.scopes || []);
-    if (platform.platformCode === "facebook") scopes.add("leads_retrieval");
+    if (platform.platformCode === "facebook") {
+      scopes.add("leads_retrieval");
+      // Meta NVC-2023: pages linked to a business portfolio are invisible in
+      // /me/accounts unless the token carries business_management — without it
+      // every business-owned page silently connects as zero accounts.
+      scopes.add("business_management");
+    }
     authUrl.searchParams.set("scope", [...scopes].join(" "));
     authUrl.searchParams.set("state", state);
 

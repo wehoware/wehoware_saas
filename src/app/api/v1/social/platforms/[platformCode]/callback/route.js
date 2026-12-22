@@ -121,10 +121,18 @@ async function exchangeInstagramToken(code, redirectUri) {
     throw new Error("Instagram token exchange returned no access_token");
   }
 
-  // Step 2: Exchange short-lived token for long-lived token (expires in 60 days)
-  const longRes = await fetch(
-    `https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${appSecret}&access_token=${shortLivedToken}`
-  );
+  // Step 2: Exchange short-lived token for long-lived token (expires in 60 days).
+  // Meta silently broke GET on this endpoint in 2025 — POST with form body is
+  // the only working method now, despite the docs still showing GET.
+  const longRes = await fetch("https://graph.instagram.com/access_token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "ig_exchange_token",
+      client_secret: appSecret,
+      access_token: shortLivedToken,
+    }).toString(),
+  });
   if (!longRes.ok) {
     const body = await longRes.text().catch(() => "");
     throw new Error(`Instagram long-lived token exchange failed: ${longRes.status} ${body}`);
